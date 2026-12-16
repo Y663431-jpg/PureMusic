@@ -21,6 +21,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Use iOS 26 SDK on the alternate runner
+        if: inputs.alternate_runner
+        run: echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
+
       - name: Show Xcode environment
         run: |
           xcodebuild -version
