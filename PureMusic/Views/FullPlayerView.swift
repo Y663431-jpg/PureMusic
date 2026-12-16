@@ -25,7 +25,7 @@ struct FullPlayerView: View {
             let horizontalPadding: CGFloat = 24
             let coverSide = max(
                 180,
-                min(geo.size.width - horizontalPadding * 2, geo.size.height * 0.39)
+                min(geo.size.width - horizontalPadding * 2, geo.size.height * (player.roaming ? 0.33 : 0.39))
             )
 
             ZStack {
@@ -56,6 +56,21 @@ struct FullPlayerView: View {
                         .padding(.horizontal, horizontalPadding)
                         .padding(.top, 8)
                         .padding(.bottom, 12)
+
+                    if player.roaming {
+                        HStack {
+                            Label(player.radioReason, systemImage: "waveform")
+                                .font(.caption).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
+                            Spacer()
+                            Button(action: player.dislike) {
+                                Label("不喜欢", systemImage: "hand.thumbsdown")
+                                    .font(.subheadline).padding(.horizontal, 12).frame(height: 40)
+                                    .pureGlassCapsule()
+                            }
+                            .foregroundStyle(.white)
+                        }
+                        .padding(.horizontal, horizontalPadding)
+                    }
 
                     if let error = player.errorMessage {
                         errorBanner(error)
@@ -451,7 +466,7 @@ struct FullPlayerView: View {
                 Button {
                     player.cyclePlaybackMode()
                 } label: {
-                    Image(systemName: player.playbackMode.iconName)
+                    Image(systemName: player.roaming ? "dot.radiowaves.left.and.right" : player.playbackMode.iconName)
                         .font(.system(size: 19, weight: .semibold))
                         .foregroundStyle(player.playbackMode == .listLoop ? .white.opacity(0.88) : Color.accentColor)
                         .frame(width: 44, height: 44)
@@ -784,7 +799,7 @@ private struct PlaybackQueueSheet: View {
                         ForEach(Array(player.queue.enumerated()), id: \.element.id) { index, track in
                             let isCurrent = player.currentTrack?.id == track.id
                             Button {
-                                player.playQueue(player.queue, startAt: index)
+                                player.playQueue(player.queue, startAt: index, keepingRadio: true)
                             } label: {
                                 HStack(spacing: 12) {
                                     ArtworkView(url: track.coverURL, cornerRadius: 8)
@@ -822,7 +837,7 @@ private struct PlaybackQueueSheet: View {
                     Button {
                         player.cyclePlaybackMode()
                     } label: {
-                        Label(player.playbackMode.title, systemImage: player.playbackMode.iconName)
+                        Label(player.roaming ? "退出漫游" : player.playbackMode.title, systemImage: player.roaming ? "dot.radiowaves.left.and.right" : player.playbackMode.iconName)
                             .font(.caption)
                     }
                 }

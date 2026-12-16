@@ -31,6 +31,7 @@ struct SearchView: View {
 
                 ScrollView {
                     VStack(spacing: 14) {
+                        RadioCard(showFullPlayer: $showFullPlayer)
                         searchBar
                         channelBar
 
@@ -193,7 +194,7 @@ struct SearchView: View {
                 Spacer()
                 Button {
                     if let first = results.first {
-                        player.play(track: first, in: results)
+                        player.playSearchResult(first, in: results)
                     }
                 } label: {
                     Label("播放全部", systemImage: "play.fill")
@@ -215,7 +216,7 @@ struct SearchView: View {
                     subtitleSuffix: suffix,
                     onTap: {
                         HapticManager.shared.impact(.light)
-                        player.play(track: track, in: results)
+                        player.playSearchResult(track, in: results)
                     },
                     onAddToPlaylist: { selected in
                         trackForPlaylist = selected

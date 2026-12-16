@@ -47,6 +47,7 @@ struct SettingsView: View {
 
                         audioQualitySection
                         audioSourceSection
+                        RadioSettings()
                         backupSection
                         experienceSection
                         aboutSection
@@ -212,7 +213,7 @@ struct SettingsView: View {
                     .buttonStyle(.plain)
                 }
 
-                Text("当前包含 \(library.favorites.count) 首收藏、\(library.playlists.count) 个自建歌单；导入时自动合并去重。")
+                Text("当前包含 \(library.favorites.count) 首收藏、\(library.playlists.count) 个自建歌单；含推荐画像与黑名单，导入时自动合并去重。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
