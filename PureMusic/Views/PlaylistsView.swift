@@ -8,6 +8,8 @@ struct PlaylistsView: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var player: AudioPlayerManager
 
+    @EnvironmentObject private var cache: AudioCacheManager
+
     @State private var showCreateAlert = false
     @State private var newPlaylistName = ""
     @State private var renamingPlaylist: Playlist?
@@ -85,6 +87,23 @@ struct PlaylistsView: View {
                             .buttonStyle(.plain)
                         }
 
+                        NavigationLink {
+                            CacheView(showFullPlayer: $showFullPlayer)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .font(.title2).foregroundStyle(.green)
+                                Text("离线缓存").font(.headline)
+                                Spacer()
+                                Text("\(cache.cachedTracks.count) 首 · \(cache.formattedTotalSize)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                            }
+                            .padding(16)
+                            .pureGlassCard(cornerRadius: 18, interactive: true)
+                        }
+                        .buttonStyle(.plain)
+
                         // 自建歌单区块
                         VStack(alignment: .leading, spacing: 12) {
                             HStack {
@@ -147,7 +166,7 @@ struct PlaylistsView: View {
                     .padding(.bottom, 20)
                 }
             }
-            .navigationTitle("歌单")
+            .navigationTitle("音乐库")
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

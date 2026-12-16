@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RadioCard: View {
     @Binding var showFullPlayer: Bool
+    var preview: Track? = nil
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var library: LibraryStore
     @ObservedObject private var engine = UserPreferenceEngine.shared
@@ -24,13 +25,17 @@ struct RadioCard: View {
             }
         } label: {
             HStack(spacing: 12) {
-                let cover = player.currentTrack ?? library.favorites.first ?? library.recentTracks.first
+                let cover = player.currentTrack ?? library.favorites.first ?? library.recentTracks.first ?? preview
                 if let url = cover?.coverURL {
-                    ArtworkView(url: url).frame(width: 56, height: 56)
+                    ZStack {
+                        ArtworkView(url: url).id(url).transition(.opacity)
+                    }
+                    .frame(width: 64, height: 64)
+                    .animation(.easeInOut(duration: 0.4), value: url)
                 } else {
                     Image(systemName: "waveform")
                         .font(.title).foregroundStyle(.white)
-                        .frame(width: 56, height: 56)
+                        .frame(width: 64, height: 64)
                         .background(LinearGradient(colors: [.purple, .indigo, .blue],
                                                    startPoint: .topLeading, endPoint: .bottomTrailing),
                                     in: RoundedRectangle(cornerRadius: 13))
@@ -48,7 +53,7 @@ struct RadioCard: View {
                 .font(.title2).frame(width: 48, height: 48)
                 .pureGlassCircle(tint: .accentColor)
             }
-            .padding(14).pureGlassCard(cornerRadius: 22, interactive: true)
+            .padding(.horizontal, 14).padding(.vertical, 18).pureGlassCard(cornerRadius: 22, interactive: true)
         }
         .buttonStyle(.plain)
         .disabled(player.preparingRadio)

@@ -11,7 +11,7 @@ struct CacheView: View {
     @State private var trackForPlaylist: Track?
 
     var body: some View {
-        NavigationStack {
+        Group {
             ZStack {
                 AppTheme.canvasBackground(for: colorScheme).ignoresSafeArea()
 
@@ -72,7 +72,7 @@ struct CacheView: View {
                     .padding(.bottom, 20)
                 }
             }
-            .navigationTitle("缓存")
+            .navigationTitle("离线缓存")
             .navigationBarTitleDisplayMode(.large)
             .withMiniPlayerBar(showFullPlayer: $showFullPlayer)
             .confirmationDialog(

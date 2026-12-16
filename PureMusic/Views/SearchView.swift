@@ -1,9 +1,8 @@
 import SwiftUI
 
-struct SearchView: View {
+struct HomeView: View {
     @Binding var showFullPlayer: Bool
 
-    @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var sourceManager: AudioSourceManager
@@ -24,165 +23,221 @@ struct SearchView: View {
         "邓紫棋", "毛不易", "告五人", "Taylor Swift"
     ]
 
+    @State private var searching = false
+    @State private var request: Task<Void, Never>?
+    @State private var picks: [Track] = []
+    @State private var loadingPicks = false
+    @State private var refreshID = 0
+    @State private var loadedID: Int?
+    @ObservedObject private var engine = UserPreferenceEngine.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var featured: [Track] {
+        picks.filter { engine.profile.blocked[$0.radioKey] == nil }
+    }
+
     var body: some View {
         NavigationStack {
-            ZStack {
-                AppTheme.canvasBackground(for: colorScheme).ignoresSafeArea()
-
-                ScrollView {
-                    VStack(spacing: 14) {
-                        RadioCard(showFullPlayer: $showFullPlayer)
-                        searchBar
-                        channelBar
-
-                        if let errorMessage {
-                            errorBanner(errorMessage)
-                        }
-
-                        if isSearching && results.isEmpty {
-                            VStack(spacing: 12) {
-                                ProgressView()
-                                    .tint(.accentColor)
-                                Text("正在从 \(sourceManager.activeSource.name) 检索...")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 64)
-                        } else if results.isEmpty {
-                            discoverySection
-                        } else {
-                            resultsSection
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .padding(.bottom, 20)
+            VStack(spacing: 14) {
+                searchBar.padding(.horizontal, 18)
+                if searching {
+                    searchContent.transition(.opacity)
+                } else {
+                    homeContent.transition(.opacity)
                 }
-                .scrollDismissesKeyboard(.interactively)
             }
-            .navigationTitle("搜索")
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(Color.black.ignoresSafeArea())
+            .navigationTitle(searching ? "" : "主页")
             .navigationBarTitleDisplayMode(.large)
+            .toolbar(searching ? .hidden : .visible, for: .navigationBar)
             .withMiniPlayerBar(showFullPlayer: $showFullPlayer)
             .sheet(item: $trackForPlaylist) { track in
-                AddToPlaylistSheet(track: track)
-                    .presentationDetents([.medium, .large])
+                AddToPlaylistSheet(track: track).presentationDetents([.medium, .large])
             }
+            .task(id: refreshID) {
+                if loadedID != refreshID { await loadPicks() }
+            }
+            .onChange(of: keyword) { _, _ in performSearch(reset: true, delayed: true) }
+            .onChange(of: searchChannel) { _, _ in performSearch(reset: true) }
         }
+        .environment(\.colorScheme, .dark)
     }
 
     private var searchBar: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-
-                TextField("搜索歌曲、歌手或专辑", text: $keyword)
-                    .textFieldStyle(.plain)
-                    .submitLabel(.search)
-                    .focused($isInputFocused)
-                    .onSubmit {
-                        performSearch(reset: true)
-                    }
-
-                if !keyword.isEmpty {
-                    Button {
-                        keyword = ""
-                        results = []
-                        errorMessage = nil
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-            .pureGlassCapsule(interactive: false)
-
-            if !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Button("搜索") {
-                    isInputFocused = false
-                    performSearch(reset: true)
-                }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 11)
-                .pureGlassCapsule(tint: .accentColor, interactive: true)
-            }
-        }
-    }
-
-    private var channelBar: some View {
-        Picker("搜索渠道", selection: $searchChannel) {
-            ForEach(SearchChannel.allCases) { channel in
-                Text(channel.title).tag(channel)
-            }
-        }
-        .pickerStyle(.segmented)
-        .onChange(of: searchChannel) { _, _ in
-            HapticManager.shared.selection()
-            if !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !results.isEmpty {
-                performSearch(reset: true)
-            }
-        }
-    }
-
-    private var discoverySection: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        HStack(spacing: 12) {
             HStack(spacing: 10) {
-                Image(systemName: "waveform.circle.fill")
-                    .font(.title3)
-                    .foregroundStyle(Color.accentColor)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("国内免代理直连 · 首选：\(sourceManager.preferredQuality.title)")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Text("酷我无损 FLAC / 320K 主备双线 + 网易云 320K 自动故障转移")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-            .pureGlassCard(cornerRadius: 14)
-
-            if !library.searchHistory.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("最近搜索")
-                            .font(.headline)
-                        Spacer()
-                        Button("清空") {
-                            library.clearSearchHistory()
+                if !searching { Spacer(minLength: 0) }
+                Image(systemName: "magnifyingglass").font(.title3.weight(.medium))
+                if searching {
+                    TextField("搜索歌曲、歌手…", text: $keyword)
+                        .textFieldStyle(.plain)
+                        .focused($isInputFocused)
+                        .submitLabel(.search)
+                        .autocorrectionDisabled()
+                        .onAppear { isInputFocused = true }
+                        .onSubmit {
+                            isInputFocused = false
+                            library.recordSearchKeyword(keyword)
+                            performSearch(reset: true)
                         }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    if !keyword.isEmpty {
+                        Button { keyword = ""; isInputFocused = true } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        }.accessibilityLabel("清空关键词")
                     }
-
-                    FlowTagGrid(items: library.searchHistory) { item in
-                        keyword = item
-                        isInputFocused = false
-                        performSearch(reset: true)
-                    }
+                } else {
+                    Text("搜索歌曲、歌手…").font(.body.weight(.medium))
+                    Spacer(minLength: 0)
                 }
             }
-
-            VStack(alignment: .leading, spacing: 10) {
-                Text("推荐搜索")
-                    .font(.headline)
-
-                FlowTagGrid(items: hotKeywords) { item in
-                    keyword = item
-                    isInputFocused = false
-                    performSearch(reset: true)
-                }
+            .padding(.horizontal, 17)
+            .frame(height: searching ? 48 : 54)
+            .pureGlassCapsule(interactive: true)
+            .contentShape(Capsule())
+            .onTapGesture {
+                if searching { isInputFocused = true }
+                else { setSearch(true) }
+            }
+            .accessibilityAddTraits(searching ? [] : .isButton)
+            if searching {
+                Button("取消") { setSearch(false) }.foregroundStyle(.primary)
             }
         }
-        .padding(.top, 4)
+        .padding(.top, searching ? 10 : 4)
+    }
+
+    private func setSearch(_ active: Bool) {
+        if !active {
+            isInputFocused = false
+            request?.cancel()
+            keyword = ""
+            results = []
+            errorMessage = nil
+            isLoadingMore = false
+            isSearching = false
+        }
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { searching = active }
+    }
+
+    private var homeContent: some View {
+        ScrollView(showsIndicators: false) {
+            LazyVStack(alignment: .leading, spacing: 24) {
+                RadioCard(showFullPlayer: $showFullPlayer, preview: featured.first)
+                    .padding(.horizontal, 18)
+
+                if !library.recentTracks.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("最近播放").font(.title2.bold()).padding(.horizontal, 18)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(spacing: 14) {
+                                ForEach(library.recentTracks.prefix(20)) { track in
+                                    Button {
+                                        HapticManager.shared.impact(.light)
+                                        player.play(track: track, in: library.recentTracks)
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 7) {
+                                            ArtworkView(url: track.coverURL, cornerRadius: 15)
+                                                .frame(width: 132, height: 132)
+                                            Text(track.title).font(.subheadline.weight(.medium))
+                                            Text(track.artist).font(.caption).foregroundStyle(.secondary)
+                                        }
+                                        .lineLimit(1).frame(width: 132, alignment: .leading)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 18)
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("热门精选").font(.title2.bold())
+                        Spacer()
+                        Button { refreshID += 1 } label: {
+                            Label("换一批", systemImage: "arrow.clockwise")
+                                .font(.subheadline.weight(.medium))
+                                .padding(.horizontal, 12).frame(height: 34)
+                                .pureGlassCapsule()
+                        }
+                        .buttonStyle(.plain).disabled(loadingPicks)
+                    }
+                    if loadingPicks {
+                        ProgressView().frame(maxWidth: .infinity).padding()
+                    } else if featured.isEmpty {
+                        Text("暂时没有可用歌曲，点「换一批」重试。")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    ForEach(featured) { track in
+                        TrackRowView(track: track, isActive: player.currentTrack?.id == track.id,
+                                     onTap: { player.play(track: track, in: featured) },
+                                     onAddToPlaylist: { trackForPlaylist = $0 })
+                    }
+                }
+                .padding(.horizontal, 18)
+            }
+            .padding(.bottom, 20)
+        }
+    }
+
+    private func loadPicks() async {
+        loadingPicks = true
+        defer { loadingPicks = false }
+        var profile = ListeningProfile()
+        profile.blocked = engine.profile.blocked
+        profile.cooldown = engine.profile.cooldown
+        let service = PersonalRadioService(source: sourceManager.domesticSource)
+        let batch = await service.batch(profile: profile, queued: picks + library.recentTracks)
+        guard !Task.isCancelled else { return }
+        loadedID = refreshID
+        if !batch.isEmpty { picks = batch.map(\.track) }
+    }
+
+    private var searchContent: some View {
+        VStack(spacing: 12) {
+            Picker("搜索渠道", selection: $searchChannel) {
+                ForEach(SearchChannel.allCases) { channel in Text(channel.title).tag(channel) }
+            }.pickerStyle(.segmented)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        if !library.searchHistory.isEmpty {
+                            HStack {
+                                Text("最近搜索").font(.headline)
+                                Spacer()
+                                Button("清空") { library.clearSearchHistory() }.font(.subheadline)
+                            }
+                            FlowTagGrid(items: library.searchHistory, onTap: chooseKeyword)
+                        }
+                        Text("推荐搜索").font(.headline)
+                        FlowTagGrid(items: hotKeywords, onTap: chooseKeyword)
+                    } else if isSearching {
+                        ProgressView().frame(maxWidth: .infinity).padding()
+                    } else {
+                        if let errorMessage { errorBanner(errorMessage) }
+                        if !results.isEmpty { resultsSection }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 8)
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .padding(.horizontal, 18)
+    }
+
+    private func chooseKeyword(_ text: String) {
+        keyword = text
+        library.recordSearchKeyword(text)
+        isInputFocused = false
+    }
+
+    private func playResult(_ track: Track) {
+        library.recordSearchKeyword(keyword)
+        isInputFocused = false
+        playResult(track)
     }
 
     private var resultsSection: some View {
@@ -194,7 +249,7 @@ struct SearchView: View {
                 Spacer()
                 Button {
                     if let first = results.first {
-                        player.playSearchResult(first, in: results)
+                        playResult(first)
                     }
                 } label: {
                     Label("播放全部", systemImage: "play.fill")
@@ -216,7 +271,7 @@ struct SearchView: View {
                     subtitleSuffix: suffix,
                     onTap: {
                         HapticManager.shared.impact(.light)
-                        player.playSearchResult(track, in: results)
+                        playResult(track)
                     },
                     onAddToPlaylist: { selected in
                         trackForPlaylist = selected
@@ -256,7 +311,7 @@ struct SearchView: View {
                 .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button("重试") {
-                performSearch(reset: true)
+                performSearch(reset: results.isEmpty)
             }
             .font(.caption.weight(.semibold))
             .foregroundStyle(Color.accentColor)
@@ -265,17 +320,25 @@ struct SearchView: View {
         .pureGlassCard(cornerRadius: 14, tint: .orange)
     }
 
-    private func performSearch(reset: Bool) {
+    private func performSearch(reset: Bool, delayed: Bool = false) {
+        guard reset || !isLoadingMore else { return }
+        request?.cancel()
+        if reset {
+            results = []
+            hasMore = false
+            isLoadingMore = false
+            isSearching = false
+            errorMessage = nil
+        }
+        guard searching else { return }
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
         if reset {
             currentPage = 1
             isSearching = true
-            errorMessage = nil
-            library.recordSearchKeyword(trimmed)
         } else {
-            guard !isLoadingMore else { return }
+            errorMessage = nil
             isLoadingMore = true
             currentPage += 1
         }
@@ -284,9 +347,14 @@ struct SearchView: View {
         let source = sourceManager.activeSource
         let channel = searchChannel
 
-        Task {
+        request = Task {
             do {
+                if delayed { try await Task.sleep(for: .milliseconds(320)) }
+                try Task.checkCancellation()
                 let fetched = try await source.search(keyword: trimmed, page: targetPage, channel: channel)
+                try Task.checkCancellation()
+                guard searching, channel == searchChannel,
+                      trimmed == keyword.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
                 if reset {
                     results = fetched
                 } else {
@@ -301,6 +369,7 @@ struct SearchView: View {
                     errorMessage = "未搜索到匹配歌曲，请更换关键词重试"
                 }
             } catch {
+                guard !Task.isCancelled else { return }
                 if !reset {
                     currentPage = max(1, currentPage - 1)
                 }
