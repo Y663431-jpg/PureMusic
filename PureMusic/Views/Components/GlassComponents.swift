@@ -31,7 +31,7 @@ enum AppTheme {
     }
 }
 
-struct PureGlassSurfaceModifier<S: Shape>: ViewModifier {
+struct PureGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
     let shape: S
     let tint: Color?
