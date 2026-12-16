@@ -3,13 +3,14 @@ import Foundation
 struct LyricsFetchResult: Sendable {
     let syncedLines: [LyricLine]
     let plainLyrics: String?
-    let matchedTitle: String?
+    let sourceLabel: String?
 }
 
 actor LyricsService {
     static let shared = LyricsService()
 
     private let session: URLSession
+    private let ytFallbackSource = YouTubeMusicSource()
     private var cache: [String: LyricsFetchResult] = [:]
 
     private init() {
@@ -23,38 +24,57 @@ actor LyricsService {
             return cached
         }
 
-        let (cleanTitle, guessedArtist) = Self.extractSongMetadata(
-            rawTitle: track.title,
-            fallbackArtist: track.artist
-        )
+        let cleanTitle = Self.cleanTitle(track.title)
+        let primaryArtist = Self.primaryArtist(track.artist)
 
         var candidates: [LRCLibItem] = []
 
-        // 1. 优先尝试带曲名与歌手的组合搜索
+        // 1. 优先用歌名 + 歌手精准搜索 LRCLIB
         if !cleanTitle.isEmpty {
-            if let exact = try? await queryLRCLib(trackName: cleanTitle, artistName: guessedArtist), !exact.isEmpty {
+            if let exact = try? await queryLRCLib(trackName: cleanTitle, artistName: primaryArtist), !exact.isEmpty {
                 candidates = exact
             }
         }
 
-        // 2. 若未命中，则用清洗后的关键词做通用搜索
+        // 2. 其次用「歌名 歌手」组合关键词搜索
         if candidates.isEmpty, !cleanTitle.isEmpty {
-            if let fallback = try? await queryLRCLib(query: cleanTitle), !fallback.isEmpty {
-                candidates = fallback
+            let combined = [cleanTitle, primaryArtist].compactMap { $0 }.joined(separator: " ")
+            if !combined.isEmpty, let combinedRes = try? await queryLRCLib(query: combined), !combinedRes.isEmpty {
+                candidates = combinedRes
             }
         }
 
-        // 3. 仍未命中则使用原始标题关键词兜底
-        if candidates.isEmpty {
-            let rawQuery = track.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !rawQuery.isEmpty, let lastTry = try? await queryLRCLib(query: rawQuery) {
-                candidates = lastTry
+        // 3. 再次用纯歌名搜索
+        if candidates.isEmpty, !cleanTitle.isEmpty {
+            if let titleOnly = try? await queryLRCLib(query: cleanTitle), !titleOnly.isEmpty {
+                candidates = titleOnly
             }
         }
 
-        let result = Self.pickBestResult(from: candidates, targetDuration: track.duration)
-        cache[track.id] = result
-        return result
+        let lrcResult = Self.pickBestResult(from: candidates, targetDuration: track.duration)
+
+        // 若已命中同步歌词或纯文本歌词，直接缓存并返回
+        if !lrcResult.syncedLines.isEmpty || (lrcResult.plainLyrics?.isEmpty == false) {
+            cache[track.id] = lrcResult
+            return lrcResult
+        }
+
+        // 4. LRCLIB 未命中时，回退拉取 YouTube Music 官方静态歌词兜底
+        if track.sourceID == "ytmusic",
+           let ytmLyrics = await ytFallbackSource.fetchStaticLyrics(videoId: track.videoId),
+           !ytmLyrics.isEmpty {
+            let fallback = LyricsFetchResult(
+                syncedLines: [],
+                plainLyrics: ytmLyrics,
+                sourceLabel: "YouTube Music 官方歌词"
+            )
+            cache[track.id] = fallback
+            return fallback
+        }
+
+        let empty = LyricsFetchResult(syncedLines: [], plainLyrics: nil, sourceLabel: nil)
+        cache[track.id] = empty
+        return empty
     }
 
     // MARK: - Private
@@ -87,7 +107,7 @@ actor LyricsService {
 
     private func performRequest(url: URL) async throws -> [LRCLibItem] {
         var request = URLRequest(url: url)
-        request.setValue("PureMusic/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
+        request.setValue("PureMusic/2.0 (iOS)", forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
         let (data, response) = try await session.data(for: request)
@@ -99,7 +119,7 @@ actor LyricsService {
 
     private static func pickBestResult(from items: [LRCLibItem], targetDuration: TimeInterval) -> LyricsFetchResult {
         guard !items.isEmpty else {
-            return LyricsFetchResult(syncedLines: [], plainLyrics: nil, matchedTitle: nil)
+            return LyricsFetchResult(syncedLines: [], plainLyrics: nil, sourceLabel: nil)
         }
 
         let syncedItems = items.filter {
@@ -118,59 +138,32 @@ actor LyricsService {
         return LyricsFetchResult(
             syncedLines: parsedLines,
             plainLyrics: best.plainLyrics?.trimmingCharacters(in: .whitespacesAndNewlines),
-            matchedTitle: best.trackName
+            sourceLabel: parsedLines.isEmpty ? "LRCLIB 静态歌词" : "LRCLIB 同步歌词"
         )
     }
 
-    /// 清洗 B 站视频标题中的标签与噪音，尽可能提取干净的歌曲名与歌手名
-    private static func extractSongMetadata(rawTitle: String, fallbackArtist: String) -> (String, String?) {
-        var text = rawTitle
-
-        // 优先提取书名号 《歌名》
-        if let range = text.range(of: #"《([^》]+)》"#, options: .regularExpression) {
-            let inside = String(text[range]).replacingOccurrences(of: "《", with: "").replacingOccurrences(of: "》", with: "")
-            let cleanedInside = inside.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleanedInside.isEmpty {
-                return (cleanedInside, nil)
-            }
-        }
-
-        // 移除各种括号里的标签：【...】 [...] (...) （...）
-        let bracketPatterns = [
-            #"【[^】]*】"#,
-            #"\[[^\]]*\]"#,
-            #"（[^）]*）"#,
-            #"\([^\)]*\)"#
+    private static func cleanTitle(_ raw: String) -> String {
+        var text = raw
+        // 移除括号里的版本修饰词，例如 (Official Audio) / (Remastered) / [Lyrics]
+        let patterns = [
+            #"\([^)]*(?:official|audio|video|remaster|lyric|feat\.|ft\.|live|version)[^)]*\)"#,
+            #"\[[^\]]*(?:official|audio|video|remaster|lyric|feat\.|ft\.|live|version)[^\]]*\]"#
         ]
-        for pattern in bracketPatterns {
-            text = text.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
+        for pattern in patterns {
+            text = text.replacingOccurrences(of: pattern, with: "", options: [.regularExpression, .caseInsensitive])
         }
-
-        // 移除常见视频后缀词
-        let noiseWords = [
-            "4K", "8K", "HDR", "Hi-Res", "HIRES", "FLAC", "MV", "Official Video",
-            "Official MV", "Lyrics", "Lyric Video", "Live", "无损", "高音质",
-            "完整版", "纯享版", "纯享", "现场版", "官方", "超清", "高清", "歌词版"
-        ]
-        for word in noiseWords {
-            text = text.replacingOccurrences(of: word, with: " ", options: .caseInsensitive)
-        }
-
-        text = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        return text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
-        // 尝试解析 "歌手 - 歌名" 格式
-        for separator in [" - ", "—", "–", " | "] {
-            let parts = text.components(separatedBy: separator)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-            if parts.count == 2 {
-                return (parts[1], parts[0])
-            }
+    private static func primaryArtist(_ raw: String) -> String? {
+        let first = raw
+            .components(separatedBy: CharacterSet(charactersIn: "/,&、"))
+            .first?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if first.isEmpty || first == "YouTube Music" || first == "未知歌手" {
+            return nil
         }
-
-        // B站 UP 主多为搬运号而非原唱，未拆出明确歌手时仅传清洗后的歌名以提高命中率
-        _ = fallbackArtist
-        return (text, nil)
+        return first
     }
 }

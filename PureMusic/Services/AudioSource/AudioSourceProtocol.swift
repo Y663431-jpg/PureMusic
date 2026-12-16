@@ -1,15 +1,15 @@
 import Foundation
 
-enum SearchPreference: String, CaseIterable, Identifiable, Sendable {
-    case highQualityMusic
-    case standard
+enum SearchScope: String, CaseIterable, Identifiable, Sendable {
+    case songs
+    case all
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .highQualityMusic: return "高音质音乐优先"
-        case .standard: return "综合默认"
+        case .songs: return "官方纯歌曲"
+        case .all: return "综合结果"
         }
     }
 }
@@ -17,34 +17,36 @@ enum SearchPreference: String, CaseIterable, Identifiable, Sendable {
 struct AudioStreamCandidate: Identifiable, Hashable, Sendable {
     let id: String
     let url: URL
-    let backupURLs: [URL]
+    let headers: [String: String]
     let qualityLabel: String
     let shortQualityLabel: String
-    let bandwidth: Int
-    let streamID: Int
+    let bitrate: Int
+    let itag: Int
+    let isHLS: Bool
 
     init(
         url: URL,
-        backupURLs: [URL] = [],
+        headers: [String: String] = [:],
         qualityLabel: String,
         shortQualityLabel: String,
-        bandwidth: Int = 0,
-        streamID: Int = 0
+        bitrate: Int = 0,
+        itag: Int = 0,
+        isHLS: Bool = false
     ) {
-        self.id = "\(streamID)_\(bandwidth)_\(url.absoluteString.hashValue)"
+        self.id = "\(itag)_\(bitrate)_\(isHLS ? "hls" : "mp4")_\(url.absoluteString.hashValue)"
         self.url = url
-        self.backupURLs = backupURLs
+        self.headers = headers
         self.qualityLabel = qualityLabel
         self.shortQualityLabel = shortQualityLabel
-        self.bandwidth = bandwidth
-        self.streamID = streamID
+        self.bitrate = bitrate
+        self.itag = itag
+        self.isHLS = isHLS
     }
 }
 
 struct ResolvedAudioStream: Hashable, Sendable {
     let url: URL
     let headers: [String: String]
-    let backupURLs: [URL]
     let qualityLabel: String
     let shortQualityLabel: String
     let candidates: [AudioStreamCandidate]
@@ -52,21 +54,19 @@ struct ResolvedAudioStream: Hashable, Sendable {
     init(
         url: URL,
         headers: [String: String] = [:],
-        backupURLs: [URL] = [],
-        qualityLabel: String = "标准音质",
+        qualityLabel: String = "标准音频",
         shortQualityLabel: String = "标准",
         candidates: [AudioStreamCandidate] = []
     ) {
         self.url = url
         self.headers = headers
-        self.backupURLs = backupURLs
         self.qualityLabel = qualityLabel
         self.shortQualityLabel = shortQualityLabel
         if candidates.isEmpty {
             self.candidates = [
                 AudioStreamCandidate(
                     url: url,
-                    backupURLs: backupURLs,
+                    headers: headers,
                     qualityLabel: qualityLabel,
                     shortQualityLabel: shortQualityLabel
                 )
@@ -82,8 +82,7 @@ enum AudioSourceError: LocalizedError {
     case emptyKeyword
     case invalidResponse
     case httpError(Int)
-    case apiError(Int, String)
-    case wbiKeyUnavailable
+    case apiError(String)
     case streamNotFound
     case decodingFailed(String)
 
@@ -96,13 +95,11 @@ enum AudioSourceError: LocalizedError {
         case .invalidResponse:
             return "服务器返回了无效响应"
         case .httpError(let code):
-            return "网络请求失败（HTTP \(code)）"
-        case .apiError(let code, let message):
-            return "音源接口错误（\(code)）：\(message)"
-        case .wbiKeyUnavailable:
-            return "无法获取 Bilibili WBI 签名密钥，请稍后重试"
+            return "网络请求失败（HTTP \(code)），请检查网络连接或代理"
+        case .apiError(let message):
+            return "音源接口返回异常：\(message)"
         case .streamNotFound:
-            return "未找到可播放的音频流地址"
+            return "未获取到 iOS 可播放的音频流，请稍后重试或切换代理节点"
         case .decodingFailed(let detail):
             return "数据解析失败：\(detail)"
         }
@@ -112,12 +109,12 @@ enum AudioSourceError: LocalizedError {
 protocol AudioSourceProtocol: Sendable {
     var id: String { get }
     var name: String { get }
-    func search(keyword: String, page: Int, preference: SearchPreference) async throws -> [Track]
+    func search(keyword: String, page: Int, scope: SearchScope) async throws -> [Track]
     func resolveStream(for track: Track) async throws -> ResolvedAudioStream
 }
 
 extension AudioSourceProtocol {
     func search(keyword: String, page: Int) async throws -> [Track] {
-        try await search(keyword: keyword, page: page, preference: .highQualityMusic)
+        try await search(keyword: keyword, page: page, scope: .songs)
     }
 }

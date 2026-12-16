@@ -29,13 +29,13 @@ struct FullPlayerView: View {
             )
 
             ZStack {
-                // 纯黑主背景 + 极低透明度封面环境微光（完全锁定在背景层，绝不影响前景布局）
+                // 纯黑底色 #000000 + 极低透明度封面模糊微光（完全锁定在背景层，不影响前景布局）
                 Color.black.ignoresSafeArea()
 
                 if let track = player.currentTrack {
                     ArtworkView(url: track.coverURL, cornerRadius: 0)
                         .frame(width: geo.size.width, height: geo.size.height)
-                        .blur(radius: 75)
+                        .blur(radius: 76)
                         .opacity(0.16)
                         .clipped()
                         .ignoresSafeArea()
@@ -43,7 +43,7 @@ struct FullPlayerView: View {
                 }
 
                 LinearGradient(
-                    colors: [Color.black.opacity(0.50), Color.black.opacity(0.86), Color.black],
+                    colors: [Color.black.opacity(0.52), Color.black.opacity(0.88), Color.black],
                     startPoint: .top,
                     endPoint: .bottom
                 )
@@ -63,7 +63,7 @@ struct FullPlayerView: View {
                             .padding(.bottom, 8)
                     }
 
-                    // 中央展示区：封面模式 / 同步歌词模式
+                    // 中央展示区：1:1 官方专辑封面 / 同步与静态歌词
                     Group {
                         if displayTab == .artwork {
                             artworkStage(coverSide: coverSide, horizontalPadding: horizontalPadding)
@@ -73,7 +73,7 @@ struct FullPlayerView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    // 底部播放控制模块（进度条 + 5键主控 + 4键底部玻璃功能栏）
+                    // 下半区控制模块（进度条 + 5键主控 + 4键工整底部工具栏）
                     VStack(spacing: 18) {
                         progressBarSection
                         mainControlsSection
@@ -117,7 +117,7 @@ struct FullPlayerView: View {
         }
     }
 
-    // MARK: - 1. 顶部栏（左下拉收起 / 中「封面 | 歌词」液态玻璃胶囊 / 右更多与定时）
+    // MARK: - 1. 顶部栏（左下拉收起 / 中「封面 | 歌词」液态玻璃胶囊 / 右定时与更多）
 
     private var topBar: some View {
         HStack(spacing: 12) {
@@ -135,7 +135,6 @@ struct FullPlayerView: View {
 
             Spacer(minLength: 8)
 
-            // 居中「封面 | 歌词」液态玻璃胶囊切换（强制高对比度白字，防浅色模式吞字）
             HStack(spacing: 4) {
                 ForEach(PlayerDisplayTab.allCases) { tab in
                     let isSelected = displayTab == tab
@@ -167,21 +166,21 @@ struct FullPlayerView: View {
 
             Menu {
                 Button {
-                    showAddToPlaylist = true
+                    showSleepTimerDialog = true
                 } label: {
-                    Label("添加到歌单", systemImage: "text.badge.plus")
+                    Label("定时关闭", systemImage: "moon.zzz")
                 }
 
                 Button {
                     showQualitySheet = true
                 } label: {
-                    Label("音质选择（\(player.currentQualityLabel)）", systemImage: "hifispeaker")
+                    Label("音质信息（\(player.currentQualityLabel)）", systemImage: "hifispeaker")
                 }
 
                 Button {
-                    showSleepTimerDialog = true
+                    showAddToPlaylist = true
                 } label: {
-                    Label("定时关闭", systemImage: "moon.zzz")
+                    Label("添加到歌单", systemImage: "text.badge.plus")
                 }
             } label: {
                 Image(systemName: "ellipsis")
@@ -196,7 +195,7 @@ struct FullPlayerView: View {
         .frame(height: 44)
     }
 
-    // MARK: - 2 & 3. 居中 1:1 裁剪大封面 + 紧贴下方的歌曲信息与音质标签栏
+    // MARK: - 2 & 3. 1:1 官方圆角大封面 + 歌曲信息栏与红心
 
     private func artworkStage(coverSide: CGFloat, horizontalPadding: CGFloat) -> some View {
         VStack(spacing: 0) {
@@ -205,7 +204,7 @@ struct FullPlayerView: View {
             ArtworkView(url: player.currentTrack?.coverURL, cornerRadius: 20)
                 .frame(width: coverSide, height: coverSide)
                 .scaleEffect(player.isPlaying ? 1.0 : 0.94)
-                .shadow(color: .black.opacity(0.55), radius: 22, y: 12)
+                .shadow(color: .black.opacity(0.58), radius: 24, y: 12)
                 .animation(.spring(response: 0.42, dampingFraction: 0.8), value: player.isPlaying)
                 .onTapGesture {
                     HapticManager.shared.selection()
@@ -226,7 +225,12 @@ struct FullPlayerView: View {
                             .multilineTextAlignment(.leading)
 
                         HStack(spacing: 8) {
-                            Text(track.artist)
+                            let artistSubtitle = [track.artist, track.album]
+                                .compactMap { $0 }
+                                .filter { !$0.isEmpty }
+                                .joined(separator: " · ")
+
+                            Text(artistSubtitle)
                                 .font(.subheadline)
                                 .foregroundStyle(.white.opacity(0.68))
                                 .lineLimit(1)
@@ -261,12 +265,12 @@ struct FullPlayerView: View {
 
     private func qualityBadge(label: String) -> some View {
         let accent: Color = {
-            if label.contains("Hi-Res") || label.contains("FLAC") {
+            if label.contains("256K") {
                 return Color(red: 1.0, green: 0.82, blue: 0.36)
-            } else if label.contains("Dolby") {
-                return Color(red: 0.42, green: 0.78, blue: 1.0)
-            } else if label.contains("192K") || label.contains("离线") {
+            } else if label.contains("128K") || label.contains("离线") {
                 return Color(red: 0.42, green: 0.90, blue: 0.62)
+            } else if label.contains("HLS") {
+                return Color(red: 0.45, green: 0.78, blue: 1.0)
             }
             return Color.white.opacity(0.85)
         }()
@@ -293,10 +297,10 @@ struct FullPlayerView: View {
         )
     }
 
-    // MARK: - Synced Lyrics Stage
+    // MARK: - Synced & Static Lyrics Stage
 
     private func lyricsStage(horizontalPadding: CGFloat) -> some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
             if let track = player.currentTrack {
                 VStack(spacing: 4) {
                     Text(track.title)
@@ -318,7 +322,7 @@ struct FullPlayerView: View {
                 VStack(spacing: 10) {
                     ProgressView()
                         .tint(.white)
-                    Text("正在从 LRCLIB 匹配同步歌词...")
+                    Text("正在匹配同步歌词...")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.65))
                 }
@@ -327,7 +331,7 @@ struct FullPlayerView: View {
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
                         LazyVStack(spacing: 18) {
-                            Color.clear.frame(height: 56)
+                            Color.clear.frame(height: 52)
 
                             ForEach(Array(player.lyrics.enumerated()), id: \.element.id) { index, line in
                                 let isCurrent = index == player.currentLyricIndex
@@ -347,7 +351,14 @@ struct FullPlayerView: View {
                                     .animation(.easeInOut(duration: 0.2), value: isCurrent)
                             }
 
-                            Color.clear.frame(height: 72)
+                            if let src = player.lyricsSourceLabel {
+                                Text("歌词来源：\(src)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.white.opacity(0.35))
+                                    .padding(.top, 12)
+                            }
+
+                            Color.clear.frame(height: 68)
                         }
                     }
                     .onChange(of: player.currentLyricIndex) { _, newIndex in
@@ -361,21 +372,32 @@ struct FullPlayerView: View {
                 }
             } else if let plain = player.plainLyrics, !plain.isEmpty {
                 ScrollView(showsIndicators: false) {
-                    Text(plain)
-                        .font(.body)
-                        .foregroundStyle(.white.opacity(0.78))
-                        .multilineTextAlignment(.center)
-                        .lineSpacing(10)
-                        .frame(maxWidth: .infinity)
-                        .padding(.horizontal, horizontalPadding)
-                        .padding(.vertical, 24)
+                    VStack(spacing: 14) {
+                        if let src = player.lyricsSourceLabel {
+                            Text(src)
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.45))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(Color.white.opacity(0.08)))
+                        }
+
+                        Text(plain)
+                            .font(.body)
+                            .foregroundStyle(.white.opacity(0.82))
+                            .multilineTextAlignment(.center)
+                            .lineSpacing(10)
+                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal, horizontalPadding)
+                    }
+                    .padding(.vertical, 20)
                 }
             } else {
                 VStack(spacing: 10) {
                     Image(systemName: "quote.bubble")
                         .font(.system(size: 32))
                         .foregroundStyle(.white.opacity(0.4))
-                    Text("暂未匹配到同步歌词")
+                    Text("暂未匹配到歌词")
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.65))
                 }
@@ -421,7 +443,7 @@ struct FullPlayerView: View {
         }
     }
 
-    // MARK: - 5. 5键标准横排主控制栏（居中对称）
+    // MARK: - 5. 5键对称横排主控制栏
 
     private var mainControlsSection: some View {
         PureGlassContainer(spacing: 14) {
@@ -501,14 +523,14 @@ struct FullPlayerView: View {
         }
     }
 
-    // MARK: - 6. 底部 4 键液态玻璃操作栏（图标在上、小字在下，强制白色前景防吞字）
+    // MARK: - 6. 底部 4 键工整液态玻璃工具栏（缓存 / 音质信息 / 歌单添加 / 定时关闭）
 
     private var bottomFourButtonBar: some View {
         PureGlassContainer(spacing: 10) {
             HStack(spacing: 10) {
                 cacheActionButton
                 qualityActionButton
-                lyricsToggleButton
+                addToPlaylistButton
                 sleepTimerButton
             }
         }
@@ -559,16 +581,15 @@ struct FullPlayerView: View {
         }
     }
 
-    private var lyricsToggleButton: some View {
+    private var addToPlaylistButton: some View {
         glassToolButton(
-            icon: displayTab == .artwork ? "quote.bubble" : "photo",
+            icon: "text.badge.plus",
             iconColor: .white,
-            title: displayTab == .artwork ? "歌词" : "封面"
+            title: "加歌单"
         ) {
-            HapticManager.shared.selection()
-            withAnimation(.easeInOut(duration: 0.22)) {
-                displayTab = (displayTab == .artwork) ? .lyrics : .artwork
-            }
+            guard player.currentTrack != nil else { return }
+            HapticManager.shared.impact(.light)
+            showAddToPlaylist = true
         }
     }
 
@@ -638,7 +659,6 @@ struct FullPlayerView: View {
 private struct QualitySelectorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var player: AudioPlayerManager
-    @EnvironmentObject private var biliAuth: BilibiliAuthStore
 
     var body: some View {
         NavigationStack {
@@ -654,13 +674,9 @@ private struct QualitySelectorSheet: View {
                                 Text("当前播放音质：\(player.currentQualityLabel)")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.white)
-                                Text(
-                                    biliAuth.isLoggedIn
-                                        ? "已启用 B 站登录态，优先匹配 Hi-Res / Dolby / 192K"
-                                        : "当前为匿名模式；前往「设置」登录 B 站可解锁 192K / Hi-Res 无损"
-                                )
-                                .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.65))
+                                Text("仅筛选 iOS AVPlayer 原生硬解的 audio/mp4 (M4A/AAC) 与 HLS 音轨，绝不回落 webm/opus")
+                                    .font(.caption2)
+                                    .foregroundStyle(.white.opacity(0.65))
                             }
                             Spacer()
                         }
@@ -668,9 +684,9 @@ private struct QualitySelectorSheet: View {
                         .pureGlassCard(cornerRadius: 16)
 
                         if player.isPlayingFromCache {
-                            Text("当前正在播放本地离线缓存文件（Documents/AudioCache），如需在线切换其他音质请先删除此曲缓存。")
+                            Text("当前正在播放本地离线 .m4a 缓存文件（Documents/AudioCache），无代理亦可离线畅听。")
                                 .font(.caption)
-                                .foregroundStyle(.white.opacity(0.65))
+                                .foregroundStyle(.white.opacity(0.68))
                                 .padding(.horizontal, 4)
                         } else if player.availableCandidates.isEmpty {
                             Text("当前暂无可切换的其他音质轨道。")
@@ -694,10 +710,14 @@ private struct QualitySelectorSheet: View {
                                             Text(candidate.qualityLabel)
                                                 .font(.subheadline.weight(.semibold))
                                                 .foregroundStyle(.white)
-                                            let kbps = candidate.bandwidth > 0
-                                                ? "\(Int((Double(candidate.bandwidth) / 1000.0).rounded())) kbps · ID \(candidate.streamID)"
-                                                : "流 ID \(candidate.streamID)"
-                                            Text(kbps)
+                                            let detail: String = {
+                                                if candidate.isHLS {
+                                                    return "iOS 原生 HLS 自适应音频流（防 403 兜底）"
+                                                }
+                                                let kbps = Int((Double(candidate.bitrate) / 1000.0).rounded())
+                                                return "\(kbps) kbps · itag \(candidate.itag) · audio/mp4"
+                                            }()
+                                            Text(detail)
                                                 .font(.caption2.monospacedDigit())
                                                 .foregroundStyle(.white.opacity(0.60))
                                         }

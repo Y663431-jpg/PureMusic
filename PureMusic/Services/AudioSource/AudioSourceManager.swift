@@ -5,7 +5,7 @@ import Combine
 final class AudioSourceManager: ObservableObject {
     static let shared = AudioSourceManager()
 
-    let bilibiliSource = BilibiliAudioSource()
+    let youtubeMusicSource = YouTubeMusicSource()
 
     @Published var customAPIBaseURL: String {
         didSet {
@@ -33,7 +33,7 @@ final class AudioSourceManager: ObservableObject {
         if useCustomAPI, !customAPIBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return CustomAPIAudioSource(baseURLString: customAPIBaseURL)
         }
-        return bilibiliSource
+        return youtubeMusicSource
     }
 
     func source(for sourceID: String) -> any AudioSourceProtocol {
@@ -41,6 +41,6 @@ final class AudioSourceManager: ObservableObject {
            !customAPIBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return CustomAPIAudioSource(baseURLString: customAPIBaseURL)
         }
-        return bilibiliSource
+        return youtubeMusicSource
     }
 }

@@ -3,9 +3,9 @@ import Foundation
 /// 预留自定义后端音源实现，对接设置页配置的 API Base URL。
 /// 约定接口格式：
 /// - 搜索：GET {baseURL}/search?keyword={kw}&page={page}
-///   返回 JSON：[{ "id": "...", "title": "...", "artist": "...", "cover": "...", "duration": 215 }]
+///   返回 JSON：[{ "id": "...", "title": "...", "artist": "...", "album": "...", "cover": "...", "duration": 215 }]
 /// - 播放流：GET {baseURL}/stream?id={id}
-///   返回 JSON：{ "url": "https://...", "headers": { "Referer": "..." }, "quality": "FLAC" }
+///   返回 JSON：{ "url": "https://...", "headers": { "User-Agent": "..." }, "quality": "256K AAC" }
 final class CustomAPIAudioSource: AudioSourceProtocol, @unchecked Sendable {
     let id = "custom_api"
     let name = "自定义音源 API"
@@ -23,9 +23,9 @@ final class CustomAPIAudioSource: AudioSourceProtocol, @unchecked Sendable {
     func search(
         keyword: String,
         page: Int = 1,
-        preference: SearchPreference = .highQualityMusic
+        scope: SearchScope = .songs
     ) async throws -> [Track] {
-        _ = preference
+        _ = scope
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw AudioSourceError.emptyKeyword }
 
@@ -48,6 +48,7 @@ final class CustomAPIAudioSource: AudioSourceProtocol, @unchecked Sendable {
             let id: String
             let title: String
             let artist: String?
+            let album: String?
             let cover: String?
             let duration: TimeInterval?
         }
@@ -56,9 +57,10 @@ final class CustomAPIAudioSource: AudioSourceProtocol, @unchecked Sendable {
         return items.map { item in
             Track(
                 id: "custom_\(item.id)",
-                bvid: item.id,
+                videoId: item.id,
                 title: item.title,
                 artist: item.artist ?? "未知歌手",
+                album: item.album,
                 coverURLString: item.cover ?? "",
                 duration: item.duration ?? 0,
                 sourceID: id
@@ -69,7 +71,7 @@ final class CustomAPIAudioSource: AudioSourceProtocol, @unchecked Sendable {
     func resolveStream(for track: Track) async throws -> ResolvedAudioStream {
         var components = URLComponents(string: "\(baseURLString)/stream")
         components?.queryItems = [
-            URLQueryItem(name: "id", value: track.bvid)
+            URLQueryItem(name: "id", value: track.videoId)
         ]
         guard let url = components?.url else { throw AudioSourceError.invalidURL }
 

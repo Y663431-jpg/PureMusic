@@ -7,22 +7,18 @@ struct SearchView: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var sourceManager: AudioSourceManager
-    @EnvironmentObject private var biliAuth: BilibiliAuthStore
 
     @State private var keyword = ""
-    @State private var searchPreference: SearchPreference = .highQualityMusic
+    @State private var searchScope: SearchScope = .songs
     @State private var results: [Track] = []
-    @State private var currentPage = 1
     @State private var isSearching = false
-    @State private var isLoadingMore = false
-    @State private var hasMore = false
     @State private var errorMessage: String?
     @State private var trackForPlaylist: Track?
     @FocusState private var isInputFocused: Bool
 
     private let hotKeywords = [
-        "周杰伦 无损", "林俊杰 Hi-Res", "陈奕迅", "邓紫棋",
-        "毛不易", "告五人", "纯音乐 钢琴", "City Pop"
+        "周杰伦", "林俊杰", "陈奕迅", "邓紫棋",
+        "Taylor Swift", "The Weeknd", "YOASOBI", "City Pop"
     ]
 
     var body: some View {
@@ -33,7 +29,7 @@ struct SearchView: View {
                 ScrollView {
                     VStack(spacing: 14) {
                         searchBar
-                        preferenceBar
+                        scopeBar
 
                         if let errorMessage {
                             errorBanner(errorMessage)
@@ -77,12 +73,12 @@ struct SearchView: View {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
 
-                TextField("搜索歌曲、歌手或关键词", text: $keyword)
+                TextField("搜索歌曲、歌手或专辑", text: $keyword)
                     .textFieldStyle(.plain)
                     .submitLabel(.search)
                     .focused($isInputFocused)
                     .onSubmit {
-                        performSearch(reset: true)
+                        performSearch()
                     }
 
                 if !keyword.isEmpty {
@@ -104,7 +100,7 @@ struct SearchView: View {
             if !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Button("搜索") {
                     isInputFocused = false
-                    performSearch(reset: true)
+                    performSearch()
                 }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.white)
@@ -115,33 +111,32 @@ struct SearchView: View {
         }
     }
 
-    private var preferenceBar: some View {
-        HStack(spacing: 10) {
-            Picker("搜索偏好", selection: $searchPreference) {
-                ForEach(SearchPreference.allCases) { mode in
-                    Text(mode.title).tag(mode)
-                }
+    private var scopeBar: some View {
+        Picker("搜索范围", selection: $searchScope) {
+            ForEach(SearchScope.allCases) { scope in
+                Text(scope.title).tag(scope)
             }
-            .pickerStyle(.segmented)
-            .onChange(of: searchPreference) { _, _ in
-                HapticManager.shared.selection()
-                if !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !results.isEmpty {
-                    performSearch(reset: true)
-                }
+        }
+        .pickerStyle(.segmented)
+        .onChange(of: searchScope) { _, _ in
+            HapticManager.shared.selection()
+            if !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !results.isEmpty {
+                performSearch()
             }
         }
     }
 
     private var discoverySection: some View {
         VStack(alignment: .leading, spacing: 20) {
-            HStack(spacing: 8) {
-                Image(systemName: biliAuth.isLoggedIn ? "checkmark.seal.fill" : "antenna.radiowaves.left.and.right")
-                    .foregroundStyle(biliAuth.isLoggedIn ? .green : Color.accentColor)
+            HStack(spacing: 10) {
+                Image(systemName: "waveform.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(Color.accentColor)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("当前音源：\(sourceManager.activeSource.name)")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.primary)
-                    Text(biliAuth.isLoggedIn ? "已携登录态 · 优先匹配 Hi-Res / 192K 高码率" : "匿名模式 · 去「设置」登录 B 站可解锁 192K / Hi-Res 无损")
+                    Text("直连官方纯音轨与 1080px 专辑封面 · 自动优选 256K / 128K M4A 母带")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -167,19 +162,19 @@ struct SearchView: View {
                     FlowTagGrid(items: library.searchHistory) { item in
                         keyword = item
                         isInputFocused = false
-                        performSearch(reset: true)
+                        performSearch()
                     }
                 }
             }
 
             VStack(alignment: .leading, spacing: 10) {
-                Text("推荐关键词")
+                Text("推荐搜索")
                     .font(.headline)
 
                 FlowTagGrid(items: hotKeywords) { item in
                     keyword = item
                     isInputFocused = false
-                    performSearch(reset: true)
+                    performSearch()
                 }
             }
         }
@@ -189,7 +184,7 @@ struct SearchView: View {
     private var resultsSection: some View {
         LazyVStack(spacing: 10) {
             HStack {
-                Text("共找到 \(results.count) 条 · \(searchPreference.title)")
+                Text("共找到 \(results.count) 首 · \(searchScope.title)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -206,7 +201,7 @@ struct SearchView: View {
             .padding(.horizontal, 4)
 
             ForEach(results) { track in
-                let suffix = [track.formattedDuration, track.formattedPlayCount]
+                let suffix = [track.album, track.duration > 0 ? track.formattedDuration : nil]
                     .compactMap { $0 }
                     .filter { !$0.isEmpty }
                     .joined(separator: " · ")
@@ -224,27 +219,6 @@ struct SearchView: View {
                     }
                 )
             }
-
-            if hasMore {
-                Button {
-                    performSearch(reset: false)
-                } label: {
-                    HStack(spacing: 8) {
-                        if isLoadingMore {
-                            ProgressView()
-                                .scaleEffect(0.85)
-                        }
-                        Text(isLoadingMore ? "加载中..." : "加载更多结果")
-                            .font(.subheadline.weight(.medium))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .pureGlassCapsule(interactive: true)
-                }
-                .buttonStyle(.plain)
-                .disabled(isLoadingMore)
-                .padding(.top, 6)
-            }
         }
     }
 
@@ -257,7 +231,7 @@ struct SearchView: View {
                 .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button("重试") {
-                performSearch(reset: true)
+                performSearch()
             }
             .font(.caption.weight(.semibold))
             .foregroundStyle(Color.accentColor)
@@ -266,45 +240,28 @@ struct SearchView: View {
         .pureGlassCard(cornerRadius: 14, tint: .orange)
     }
 
-    private func performSearch(reset: Bool) {
+    private func performSearch() {
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        if reset {
-            currentPage = 1
-            isSearching = true
-            errorMessage = nil
-            library.recordSearchKeyword(trimmed)
-        } else {
-            guard !isLoadingMore else { return }
-            isLoadingMore = true
-            currentPage += 1
-        }
+        isSearching = true
+        errorMessage = nil
+        library.recordSearchKeyword(trimmed)
 
-        let targetPage = currentPage
         let source = sourceManager.activeSource
-        let pref = searchPreference
+        let scope = searchScope
 
         Task {
             do {
-                let fetched = try await source.search(keyword: trimmed, page: targetPage, preference: pref)
-                if reset {
-                    results = fetched
-                } else {
-                    let existingIDs = Set(results.map(\.id))
-                    let unique = fetched.filter { !existingIDs.contains($0.id) }
-                    results.append(contentsOf: unique)
-                }
-                hasMore = fetched.count >= 10
+                let fetched = try await source.search(keyword: trimmed, page: 1, scope: scope)
+                results = fetched
                 isSearching = false
-                isLoadingMore = false
-            } catch {
-                if !reset {
-                    currentPage = max(1, currentPage - 1)
+                if fetched.isEmpty {
+                    errorMessage = "未搜索到匹配歌曲，请更换关键词或检查网络代理"
                 }
+            } catch {
                 errorMessage = error.localizedDescription
                 isSearching = false
-                isLoadingMore = false
                 HapticManager.shared.notification(.error)
             }
         }

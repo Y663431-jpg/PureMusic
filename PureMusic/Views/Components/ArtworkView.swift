@@ -19,7 +19,7 @@ final class ImageMemoryCache {
     }
 }
 
-/// 严格按容器边界裁剪的封面组件，使用 overlay + clipped 防止 16:9 原图撑破父级布局。
+/// 严格按容器边界裁剪的 1:1 高清专辑封面组件，使用 overlay + clipped 防止原图撑破父级布局。
 struct ArtworkView: View {
     let url: URL?
     var cornerRadius: CGFloat = 12
@@ -69,8 +69,7 @@ struct ArtworkView: View {
         }
 
         var request = URLRequest(url: url)
-        request.setValue(BilibiliCredentialStore.standardReferer + "/", forHTTPHeaderField: "Referer")
-        request.setValue(BilibiliCredentialStore.standardUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(YouTubeMusicSource.webUserAgent, forHTTPHeaderField: "User-Agent")
 
         guard let (data, _) = try? await URLSession.shared.data(for: request),
               let image = UIImage(data: data)

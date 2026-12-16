@@ -143,25 +143,24 @@ final class AudioCacheManager: ObservableObject {
         ensureCacheDirectory()
         let destination = fileURL(forTrackID: track.id)
 
-        var urlPairs: [(URL, String)] = []
-        for candidate in stream.candidates {
-            urlPairs.append((candidate.url, candidate.qualityLabel))
-            for backup in candidate.backupURLs {
-                urlPairs.append((backup, candidate.qualityLabel))
-            }
+        // 只下载标准直链 audio/mp4（.m4a），排除 HLS .m3u8 播放列表
+        let downloadableCandidates = stream.candidates.filter { !$0.isHLS }
+        guard !downloadableCandidates.isEmpty else {
+            throw AudioSourceError.apiError("该曲目当前仅返回 HLS 流，暂不支持离线下载为 .m4a")
         }
 
         var lastError: Error = AudioSourceError.streamNotFound
-        for (candidateURL, qualityLabel) in urlPairs {
+        for candidate in downloadableCandidates {
             do {
+                let headers = candidate.headers.isEmpty ? stream.headers : candidate.headers
                 try await downloadSingleURL(
-                    candidateURL,
-                    headers: stream.headers,
+                    candidate.url,
+                    headers: headers,
                     trackID: track.id,
                     destination: destination
                 )
                 var savedTrack = track
-                savedTrack.qualityLabel = "\(qualityLabel) · 离线"
+                savedTrack.qualityLabel = "\(candidate.qualityLabel) · 离线"
                 cachedIndex[track.id] = savedTrack
                 persistCacheIndex()
                 rebuildCachedTrackList()

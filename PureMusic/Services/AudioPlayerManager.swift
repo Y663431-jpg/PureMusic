@@ -29,6 +29,7 @@ final class AudioPlayerManager: ObservableObject {
 
     @Published private(set) var lyrics: [LyricLine] = []
     @Published private(set) var plainLyrics: String?
+    @Published private(set) var lyricsSourceLabel: String?
     @Published private(set) var currentLyricIndex: Int = 0
     @Published private(set) var isFetchingLyrics: Bool = false
 
@@ -49,16 +50,10 @@ final class AudioPlayerManager: ObservableObject {
     private var artworkTask: Task<Void, Never>?
     private var sleepTimer: Timer?
 
-    private var activeHeaders: [String: String] = [:]
     private var wasPlayingBeforeInterruption = false
     private var cachedArtworkImage: UIImage?
     private var cachedArtworkTrackID: String?
     private var isSeekingManually = false
-
-    private struct StreamAttempt {
-        let url: URL
-        let candidate: AudioStreamCandidate
-    }
 
     private init() {
         player.automaticallyWaitsToMinimizeStalling = true
@@ -101,13 +96,11 @@ final class AudioPlayerManager: ObservableObject {
         guard currentTrack != nil else { return }
         let resumeTime = currentTime
         let shouldPlay = isPlaying
-        let attempts = Self.buildAttempts(from: [candidate])
-        guard !attempts.isEmpty else { return }
 
         isLoading = true
         isPlayingFromCache = false
         errorMessage = nil
-        playAttempts(attempts, headers: activeHeaders, seekToAfterReady: resumeTime, autoPlay: shouldPlay)
+        playCandidates([candidate], seekToAfterReady: resumeTime, autoPlay: shouldPlay)
         HapticManager.shared.selection()
     }
 
@@ -166,6 +159,7 @@ final class AudioPlayerManager: ObservableObject {
         duration = 0
         lyrics = []
         plainLyrics = nil
+        lyricsSourceLabel = nil
         availableCandidates = []
         activeCandidateID = nil
         currentQualityLabel = "未播放"
@@ -294,10 +288,11 @@ final class AudioPlayerManager: ObservableObject {
         duration = track.duration
         lyrics = []
         plainLyrics = nil
+        lyricsSourceLabel = nil
         currentLyricIndex = 0
         availableCandidates = []
         activeCandidateID = nil
-        currentQualityLabel = "解析高码率..."
+        currentQualityLabel = "解析纯音轨..."
         currentShortQualityLabel = "解析中"
 
         LibraryStore.shared.recordPlayed(track)
@@ -309,32 +304,30 @@ final class AudioPlayerManager: ObservableObject {
         loadTask = Task { [weak self] in
             guard let self else { return }
 
-            // 1. 优先读取本地离线缓存（Documents/AudioCache）
+            // 1. 优先读取本地离线缓存（Documents/AudioCache/*.m4a），离线无代理也可秒播
             if let localURL = AudioCacheManager.shared.localFileURL(for: track) {
                 guard !Task.isCancelled else { return }
                 self.isPlayingFromCache = true
                 let cachedQuality = AudioCacheManager.shared.cachedQualityLabel(for: track)
-                self.currentQualityLabel = cachedQuality ?? "离线高音质"
+                self.currentQualityLabel = cachedQuality ?? "离线 M4A"
                 self.currentShortQualityLabel = Self.shortLabel(from: self.currentQualityLabel)
                 let item = AVPlayerItem(url: localURL)
                 self.attachLocalItem(item)
                 return
             }
 
-            // 2. 在线解析最高音质音频流（Hi-Res FLAC > Dolby > 192K > 132K）并注入 Referer + UA
+            // 2. 在线通过 InnerTube (IOS -> ANDROID_VR -> HLS) 解析 audio/mp4 高码率纯音轨
             do {
                 let source = AudioSourceManager.shared.source(for: track.sourceID)
                 let stream = try await source.resolveStream(for: track)
                 guard !Task.isCancelled else { return }
 
-                self.activeHeaders = stream.headers
                 self.availableCandidates = stream.candidates
-                let attempts = Self.buildAttempts(from: stream.candidates)
-                guard !attempts.isEmpty else {
+                guard !stream.candidates.isEmpty else {
                     throw AudioSourceError.streamNotFound
                 }
 
-                self.playAttempts(attempts, headers: stream.headers, seekToAfterReady: nil, autoPlay: true)
+                self.playCandidates(stream.candidates, seekToAfterReady: nil, autoPlay: true)
             } catch {
                 guard !Task.isCancelled else { return }
                 self.isLoading = false
@@ -347,17 +340,6 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
-    private static func buildAttempts(from candidates: [AudioStreamCandidate]) -> [StreamAttempt] {
-        var attempts: [StreamAttempt] = []
-        for candidate in candidates {
-            attempts.append(StreamAttempt(url: candidate.url, candidate: candidate))
-            for backup in candidate.backupURLs {
-                attempts.append(StreamAttempt(url: backup, candidate: candidate))
-            }
-        }
-        return attempts
-    }
-
     private static func makeStreamingItem(url: URL, headers: [String: String]) -> AVPlayerItem {
         let options: [String: Any] = headers.isEmpty
             ? [:]
@@ -368,37 +350,37 @@ final class AudioPlayerManager: ObservableObject {
 
     private func attachLocalItem(_ item: AVPlayerItem) {
         clearItemObservers()
-        bindItemLifecycle(item: item, remainingAttempts: [], headers: [:], seekToAfterReady: nil)
+        bindItemLifecycle(item: item, remainingCandidates: [], seekToAfterReady: nil)
         player.replaceCurrentItem(with: item)
         player.play()
         isPlaying = true
         updateNowPlayingInfo()
     }
 
-    private func playAttempts(
-        _ attempts: [StreamAttempt],
-        headers: [String: String],
+    private func playCandidates(
+        _ candidates: [AudioStreamCandidate],
         seekToAfterReady: TimeInterval?,
         autoPlay: Bool
     ) {
-        guard let current = attempts.first else {
+        guard let current = candidates.first else {
             isLoading = false
             isPlaying = false
-            errorMessage = "所有候选音频流均无法解码播放"
+            currentQualityLabel = "播放失败"
+            currentShortQualityLabel = "失败"
+            errorMessage = "当前曲目的所有音频流均无法播放，请检查代理或切换节点"
             return
         }
 
         clearItemObservers()
-        activeCandidateID = current.candidate.id
-        currentQualityLabel = current.candidate.qualityLabel
-        currentShortQualityLabel = current.candidate.shortQualityLabel
+        activeCandidateID = current.id
+        currentQualityLabel = current.qualityLabel
+        currentShortQualityLabel = current.shortQualityLabel
 
-        let item = Self.makeStreamingItem(url: current.url, headers: headers)
-        let remaining = Array(attempts.dropFirst())
+        let item = Self.makeStreamingItem(url: current.url, headers: current.headers)
+        let remaining = Array(candidates.dropFirst())
         bindItemLifecycle(
             item: item,
-            remainingAttempts: remaining,
-            headers: headers,
+            remainingCandidates: remaining,
             seekToAfterReady: seekToAfterReady
         )
 
@@ -415,8 +397,7 @@ final class AudioPlayerManager: ObservableObject {
 
     private func bindItemLifecycle(
         item: AVPlayerItem,
-        remainingAttempts: [StreamAttempt],
-        headers: [String: String],
+        remainingCandidates: [AudioStreamCandidate],
         seekToAfterReady: TimeInterval?
     ) {
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
@@ -434,10 +415,10 @@ final class AudioPlayerManager: ObservableObject {
                     }
                     self.updateNowPlayingInfo()
                 case .failed:
-                    if !remainingAttempts.isEmpty {
-                        self.playAttempts(
-                            remainingAttempts,
-                            headers: headers,
+                    if !remainingCandidates.isEmpty {
+                        // 若主直链 403 或不可播放，自动回退下一候选轨（含 HLS 音频流）
+                        self.playCandidates(
+                            remainingCandidates,
                             seekToAfterReady: seekToAfterReady,
                             autoPlay: true
                         )
@@ -475,10 +456,9 @@ final class AudioPlayerManager: ObservableObject {
         ) { [weak self] notification in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if !remainingAttempts.isEmpty {
-                    self.playAttempts(
-                        remainingAttempts,
-                        headers: headers,
+                if !remainingCandidates.isEmpty {
+                    self.playCandidates(
+                        remainingCandidates,
                         seekToAfterReady: self.currentTime,
                         autoPlay: true
                     )
@@ -506,12 +486,11 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     private static func shortLabel(from full: String) -> String {
-        if full.contains("Hi-Res") || full.contains("FLAC") { return "Hi-Res" }
-        if full.contains("Dolby") { return "Dolby" }
-        if full.contains("192K") { return "192K" }
-        if full.contains("132K") { return "132K" }
-        if full.contains("64K") { return "64K" }
-        return "高音质"
+        if full.contains("256K") { return "256K" }
+        if full.contains("128K") { return "128K" }
+        if full.contains("HLS") { return "HLS" }
+        if full.contains("M4A") || full.contains("AAC") { return "M4A" }
+        return "音质"
     }
 
     // MARK: - Periodic Progress & Lyrics Sync
@@ -540,6 +519,7 @@ final class AudioPlayerManager: ObservableObject {
             guard !Task.isCancelled else { return }
             self?.lyrics = result.syncedLines
             self?.plainLyrics = result.plainLyrics
+            self?.lyricsSourceLabel = result.sourceLabel
             self?.isFetchingLyrics = false
             self?.updateActiveLyricIndex(for: self?.currentTime ?? 0)
         }
@@ -568,7 +548,7 @@ final class AudioPlayerManager: ObservableObject {
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
         do {
-            // 严禁包含 .allowBluetooth（防止蓝牙耳机掉入 HFP 低音质通话模式）
+            // 固定为高音质 A2DP + AirPlay，严禁包含 .allowBluetooth（避免蓝牙耳机掉入低音质通话模式）
             do {
                 try session.setCategory(
                     .playback,
@@ -576,7 +556,7 @@ final class AudioPlayerManager: ObservableObject {
                     options: [.allowBluetoothA2DP, .allowAirPlay]
                 )
             } catch {
-                // iOS 的 .playback 默认即直通高音质 A2DP 与 AirPlay；若系统对显式 options 返回 -50 则回退
+                // 部分 iOS 系统对 .playback 显式传 options 返回 -50，回退默认 .playback（原生走 A2DP 与 AirPlay）
                 try session.setCategory(.playback, mode: .default, options: [])
             }
             try session.setActive(true)
@@ -695,6 +675,10 @@ final class AudioPlayerManager: ObservableObject {
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
         ]
 
+        if let album = track.album, !album.isEmpty {
+            info[MPMediaItemPropertyAlbumTitle] = album
+        }
+
         if cachedArtworkTrackID == track.id, let image = cachedArtworkImage {
             let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
             info[MPMediaItemPropertyArtwork] = artwork
@@ -712,8 +696,7 @@ final class AudioPlayerManager: ObservableObject {
 
         artworkTask = Task { [weak self] in
             var request = URLRequest(url: url)
-            request.setValue(BilibiliCredentialStore.standardReferer + "/", forHTTPHeaderField: "Referer")
-            request.setValue(BilibiliCredentialStore.standardUserAgent, forHTTPHeaderField: "User-Agent")
+            request.setValue(YouTubeMusicSource.webUserAgent, forHTTPHeaderField: "User-Agent")
 
             guard let (data, _) = try? await URLSession.shared.data(for: request),
                   let image = UIImage(data: data),
