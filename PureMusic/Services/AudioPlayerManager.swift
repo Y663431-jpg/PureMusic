@@ -426,6 +426,7 @@ final class AudioPlayerManager: ObservableObject {
         currentShortQualityLabel = "音质"
         currentSourceName = ""
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        MPNowPlayingInfoCenter.default().playbackState = .stopped
     }
 
     func nextTrack(userInitiated: Bool = true) {
@@ -1493,11 +1494,15 @@ final class AudioPlayerManager: ObservableObject {
                     return
                 }
 
-                // AirPlay（如 HomePod）连接、切换或断开时，保持播放意图并立即刷新锁屏 / 控制中心 / HomePod 进度信息
+                // AirPlay（如 HomePod）连接、切换或断开时，保持播放意图并立即刷新锁屏 / 控制中心 / HomePod 进度与封面信息
                 if self.isPlaying && !self.radioPaused && self.player.timeControlStatus == .paused {
                     self.player.play()
                 }
-                self.updateNowPlayingInfo()
+                self.refreshNowPlayingInfo()
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(450))
+                    self?.refreshNowPlayingInfo()
+                }
             }
         }
     }
@@ -1547,13 +1552,33 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
+    /// 供 AirPlay 路由面板弹出、路由切换或外部状态同步时立即重刷完整 NowPlaying 元数据、高清封面与播放状态。
+    func refreshNowPlayingInfo() {
+        if let track = currentTrack,
+           cachedArtworkTrackID != track.id,
+           artworkTask == nil {
+            fetchArtworkForNowPlaying(track: track)
+        }
+        updateNowPlayingInfo()
+    }
+
     private func updateNowPlayingInfo() {
+        let center = MPNowPlayingInfoCenter.default()
         guard let track = currentTrack else {
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            center.nowPlayingInfo = nil
+            center.playbackState = .stopped
             return
         }
 
-        let effectiveDuration = duration > 0 ? duration : track.duration
+        // 若内存封面缓存已命中，立刻挂载高清封面避免 AirPlay 卡片封面空白
+        if cachedArtworkTrackID != track.id,
+           let url = track.coverURL,
+           let memCached = ImageMemoryCache.shared.image(forKey: url.absoluteString) {
+            cachedArtworkImage = memCached
+            cachedArtworkTrackID = track.id
+        }
+
+        let effectiveDuration = max(resolveEffectiveDuration(), track.duration)
         let elapsedTime: TimeInterval = {
             if isSeekingManually || isSeekInFlight {
                 return currentTime
@@ -1571,13 +1596,7 @@ final class AudioPlayerManager: ObservableObject {
             return currentTime
         }()
 
-        let effectiveRate: Double = {
-            guard isPlaying, !isSeekingManually, !isSeekInFlight else { return 0.0 }
-            if player.timeControlStatus == .playing {
-                return player.rate > 0 ? Double(player.rate) : 1.0
-            }
-            return 0.0
-        }()
+        let effectiveRate: Double = isPlaying ? 1.0 : 0.0
 
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
@@ -1594,33 +1613,77 @@ final class AudioPlayerManager: ObservableObject {
             info[MPMediaItemPropertyAlbumTitle] = album
         }
 
-        if cachedArtworkTrackID == track.id, let image = cachedArtworkImage {
+        if cachedArtworkTrackID == track.id,
+           let image = cachedArtworkImage,
+           image.size.width > 0,
+           image.size.height > 0 {
             let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
             info[MPMediaItemPropertyArtwork] = artwork
         }
 
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        center.nowPlayingInfo = info
+        center.playbackState = isPlaying ? .playing : .paused
     }
 
     private func fetchArtworkForNowPlaying(track: Track) {
+        artworkTask?.cancel()
+        artworkTask = nil
+
         guard let url = track.coverURL else {
             cachedArtworkImage = nil
             cachedArtworkTrackID = nil
+            updateNowPlayingInfo()
+            return
+        }
+
+        let cacheKey = url.absoluteString
+        if let memCached = ImageMemoryCache.shared.image(forKey: cacheKey) {
+            cachedArtworkImage = memCached
+            cachedArtworkTrackID = track.id
+            updateNowPlayingInfo()
             return
         }
 
         artworkTask = Task { [weak self] in
-            var request = URLRequest(url: url)
-            request.setValue(DomesticMusicAggregatorSource.browserUserAgent, forHTTPHeaderField: "User-Agent")
+            defer { self?.artworkTask = nil }
 
-            guard let (data, _) = try? await URLSession.shared.data(for: request),
-                  let image = UIImage(data: data),
-                  !Task.isCancelled
+            var request = URLRequest(url: url)
+            request.cachePolicy = .returnCacheDataElseLoad
+            request.timeoutInterval = 15
+            request.setValue(DomesticMusicAggregatorSource.browserUserAgent, forHTTPHeaderField: "User-Agent")
+            if let host = url.host?.lowercased() {
+                if host.contains("kuwo.cn") {
+                    request.setValue("https://www.kuwo.cn/", forHTTPHeaderField: "Referer")
+                } else if host.contains("126.net") || host.contains("163.com") {
+                    request.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
+                }
+            }
+
+            var loadedImage: UIImage?
+            for attempt in 0..<2 {
+                guard !Task.isCancelled else { return }
+                if let (data, _) = try? await URLSession.shared.data(for: request),
+                   let image = UIImage(data: data),
+                   image.size.width > 0,
+                   image.size.height > 0 {
+                    loadedImage = image
+                    break
+                }
+                if attempt == 0 {
+                    try? await Task.sleep(for: .milliseconds(350))
+                }
+            }
+
+            guard let self,
+                  !Task.isCancelled,
+                  self.currentTrack?.id == track.id,
+                  let image = loadedImage
             else { return }
 
-            self?.cachedArtworkImage = image
-            self?.cachedArtworkTrackID = track.id
-            self?.updateNowPlayingInfo()
+            ImageMemoryCache.shared.insert(image, forKey: cacheKey)
+            self.cachedArtworkImage = image
+            self.cachedArtworkTrackID = track.id
+            self.updateNowPlayingInfo()
         }
     }
 }

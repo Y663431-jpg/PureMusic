@@ -416,15 +416,40 @@ private struct SystemVolume: UIViewRepresentable {
 }
 
 private struct RoutePicker: UIViewRepresentable {
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
         picker.tintColor = .white.withAlphaComponent(0.85)
         picker.activeTintColor = .systemBlue
         picker.prioritizesVideoDevices = false
+        picker.overrideUserInterfaceStyle = .dark
+        picker.delegate = context.coordinator
         return picker
     }
 
-    func updateUIView(_ view: AVRoutePickerView, context: Context) {}
+    func updateUIView(_ view: AVRoutePickerView, context: Context) {
+        view.overrideUserInterfaceStyle = .dark
+        view.window?.overrideUserInterfaceStyle = .dark
+    }
+
+    final class Coordinator: NSObject, AVRoutePickerViewDelegate {
+        func routePickerViewWillBeginPresentingRoutes(_ routePickerView: AVRoutePickerView) {
+            Task { @MainActor in
+                PureMusicAppDelegate.enforceDarkModeOnAllWindows()
+                AudioPlayerManager.shared.refreshNowPlayingInfo()
+            }
+        }
+
+        func routePickerViewDidEndPresentingRoutes(_ routePickerView: AVRoutePickerView) {
+            Task { @MainActor in
+                PureMusicAppDelegate.enforceDarkModeOnAllWindows()
+                AudioPlayerManager.shared.refreshNowPlayingInfo()
+            }
+        }
+    }
 }
 
 /// Apple Music 风格液态轨道进度条（专为 iOS 26 打造，绕开 SwiftUI Slider 在动态 Binding 下丢失 onEditingChanged(false) 的问题）。
