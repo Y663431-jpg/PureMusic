@@ -22,6 +22,8 @@ struct FullPlayerView: View {
         var id: String { rawValue }
     }
 
+    @GestureState private var pull: CGFloat = 0
+    @Environment(\.scenePhase) private var scenePhase
     @Namespace private var transition
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var showingLyrics: Bool { displayTab == .lyrics }
@@ -52,7 +54,7 @@ struct FullPlayerView: View {
                         }.frame(width: geo.size.width * 0.43)
                     }
                 } else {
-                    VStack(spacing: compact ? 8 : 16) {
+                    VStack(spacing: compact ? 5 : 10) {
                         if showingLyrics { metadata }
                         stage
                         if !showingLyrics { metadata }
@@ -66,12 +68,14 @@ struct FullPlayerView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .foregroundStyle(.white)
             .buttonStyle(.plain)
+            .scaleEffect(reduceMotion ? 1 : 1 - pull / 1900, anchor: .top)
+            .offset(y: reduceMotion ? 0 : pull * 0.75)
+            .animation(reduceMotion || pull > 0 ? nil : .spring(duration: 0.36, bounce: 0.15), value: pull)
             .background {
                 ZStack {
                     Color.black
                     if let art {
-                        ArtworkView(url: art, cornerRadius: 0)
-                            .scaleEffect(1.45).blur(radius: 72).saturation(1.45)
+                        AlbumGlow(url: art, active: player.isPlaying && !reduceMotion && scenePhase == .active)
                             .id(art).transition(.opacity)
                     }
                     LinearGradient(colors: [.black.opacity(0.34), .black.opacity(0.46), .black.opacity(0.76)],
@@ -98,7 +102,7 @@ struct FullPlayerView: View {
         }
         .sheet(isPresented: $showQualitySheet) {
             QualitySelectorSheet()
-                .presentationDetents([.medium])
+                .presentationDetents([.medium, .large])
         }
         .confirmationDialog(
             "定时关闭",
@@ -124,11 +128,18 @@ struct FullPlayerView: View {
     }
 
     private func cover(side: CGFloat) -> some View {
-        ArtworkView(url: art, cornerRadius: side < 80 ? 8 : 14)
-            .id(art)
+        ZStack {
+            ArtworkView(url: art, cornerRadius: side < 80 ? 8 : 14)
+                .id(player.currentTrack?.id)
+                .transition(reduceMotion ? .opacity : .asymmetric(
+                    insertion: .scale(scale: 0.92).combined(with: .opacity),
+                    removal: .scale(scale: 1.04).combined(with: .opacity)))
+        }
+            .animation(reduceMotion ? nil : .smooth(duration: 0.42), value: player.currentTrack?.id)
             .frame(width: side, height: side)
             .overlay(RoundedRectangle(cornerRadius: side < 80 ? 8 : 14).strokeBorder(.white.opacity(0.1)))
-            .shadow(color: .black.opacity(0.32), radius: side * 0.055, y: side * 0.035)
+            .shadow(color: .black.opacity(0.36), radius: side * (player.isPlaying ? 0.07 : 0.025),
+                    y: side * (player.isPlaying ? 0.045 : 0.015))
             .matchedGeometryEffect(id: "cover", in: transition)
     }
 
@@ -141,13 +152,19 @@ struct FullPlayerView: View {
                 Button(action: toggleLyrics) {
                     cover(side: max(1, min(size.width, size.height - 12)))
                         .scaleEffect(player.isPlaying || reduceMotion ? 1 : 0.84)
-                        .animation(reduceMotion ? nil : .spring(duration: 0.46), value: player.isPlaying)
+                        .animation(reduceMotion ? nil : .spring(duration: 0.56, bounce: 0.16), value: player.isPlaying)
                 }
                 .accessibilityLabel("显示歌词")
                 .frame(width: size.width, height: size.height)
-                .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { gesture in
-                    if gesture.translation.height > 75 { dismiss() }
-                })
+                .simultaneousGesture(DragGesture(minimumDistance: 16)
+                    .updating($pull) { gesture, offset, _ in
+                        offset = min(150, max(0, gesture.translation.height))
+                    }
+                    .onEnded { gesture in
+                        if gesture.translation.height > 92 || gesture.predictedEndTranslation.height > 220 {
+                            dismiss()
+                        }
+                    })
             }
         }
     }
@@ -201,6 +218,10 @@ struct FullPlayerView: View {
                     }.accessibilityLabel("更多")
                 }
             }
+            PlaybackQuality {
+                HapticManager.shared.selection()
+                showQualitySheet = true
+            }
             if player.roaming {
                 HStack {
                     Label(player.radioReason, systemImage: "waveform").lineLimit(1)
@@ -215,7 +236,7 @@ struct FullPlayerView: View {
     }
 
     private func controls(compact: Bool) -> some View {
-        VStack(spacing: compact ? 4 : 14) {
+        VStack(spacing: compact ? 2 : 10) {
             progressBarSection
             HStack {
                 transport("backward.fill", "上一首") { player.previousTrack() }
@@ -223,14 +244,18 @@ struct FullPlayerView: View {
                 Button { player.togglePlayPause() } label: {
                     Group {
                         if player.isLoading { ProgressView().tint(.white).controlSize(.large) }
-                        else { Image(systemName: player.isPlaying ? "pause.fill" : "play.fill") }
+                        else {
+                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                                .contentTransition(.symbolEffect(.replace))
+                                .animation(reduceMotion ? nil : .snappy, value: player.isPlaying)
+                        }
                     }
                     .font(.system(size: compact ? 38 : 46, weight: .bold))
                     .frame(width: 64, height: compact ? 48 : 64)
                 }.accessibilityLabel(player.isPlaying ? "暂停" : "播放")
                 Spacer()
                 transport("forward.fill", "下一首") { player.nextTrack() }
-            }.padding(.horizontal, 24)
+            }.buttonStyle(TransportPress()).padding(.horizontal, 24)
 
             HStack(spacing: 10) {
                 Image(systemName: "speaker.fill")
@@ -313,6 +338,79 @@ struct FullPlayerView: View {
 }
 
 // MARK: - 音质轨道详情与切换弹窗
+
+private struct AlbumGlow: View {
+    let url: URL
+    let active: Bool
+
+    var body: some View {
+        ArtworkView(url: url, cornerRadius: 0)
+            .blur(radius: 58, opaque: true)
+            .saturation(1.55)
+            .compositingGroup()
+            .keyframeAnimator(initialValue: CGFloat.zero, repeating: active) { image, value in
+                let phase = active ? value : 0
+                image
+                    .scaleEffect(1.55 + 0.09 * phase)
+                    .rotationEffect(.degrees(Double(phase) * 9))
+                    .offset(x: phase * 28, y: phase * -36)
+            } keyframes: { _ in
+                CubicKeyframe(CGFloat(1), duration: 9)
+                CubicKeyframe(CGFloat(-1), duration: 17)
+                CubicKeyframe(CGFloat.zero, duration: 9)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct TransportPress: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(Circle().fill(.white.opacity(configuration.isPressed ? 0.16 : 0)))
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.86 : 1)
+            .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.32), value: configuration.isPressed)
+    }
+}
+
+private struct PlaybackQuality: View {
+    @EnvironmentObject private var player: AudioPlayerManager
+    @EnvironmentObject private var source: AudioSourceManager
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let open: () -> Void
+
+    private var label: String {
+        if player.isLoading { return "解析中…" }
+        return player.currentQualityLabel.replacingOccurrences(of: " · 离线", with: "")
+    }
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: player.isPlayingFromCache ? "arrow.down.circle.fill" : "waveform")
+                    Text(label).fontWeight(.semibold)
+                        .contentTransition(.opacity)
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: label)
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold))
+                }
+                .padding(.horizontal, 10).frame(height: 26)
+                .pureGlassCapsule(interactive: true)
+                Text("首选 " + source.preferredQuality.shortTitle)
+                    .foregroundStyle(.white.opacity(0.72))
+            }
+        }
+        .font(.caption)
+        .lineLimit(1)
+        .minimumScaleFactor(0.78)
+        .frame(minHeight: 36)
+        .contentShape(Rectangle())
+        .accessibilityLabel("当前音质 \(label)，首选 \(source.preferredQuality.title)")
+        .accessibilityHint("查看音源或切换音质")
+    }
+}
 
 private struct SystemVolume: UIViewRepresentable {
     func makeUIView(context: Context) -> MPVolumeView {
