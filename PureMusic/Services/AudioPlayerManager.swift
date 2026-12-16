@@ -1,0 +1,602 @@
+import Foundation
+import AVFoundation
+import MediaPlayer
+import UIKit
+import Combine
+
+@MainActor
+final class AudioPlayerManager: ObservableObject {
+    static let shared = AudioPlayerManager()
+
+    // MARK: - Published State
+
+    @Published private(set) var currentTrack: Track?
+    @Published private(set) var queue: [Track] = []
+    @Published private(set) var currentIndex: Int = 0
+
+    @Published private(set) var isPlaying: Bool = false
+    @Published private(set) var isLoading: Bool = false
+    @Published private(set) var isPlayingFromCache: Bool = false
+
+    @Published var currentTime: TimeInterval = 0
+    @Published private(set) var duration: TimeInterval = 0
+    @Published var playbackMode: PlaybackMode = .listLoop
+
+    @Published private(set) var lyrics: [LyricLine] = []
+    @Published private(set) var plainLyrics: String?
+    @Published private(set) var currentLyricIndex: Int = 0
+    @Published private(set) var isFetchingLyrics: Bool = false
+
+    @Published var sleepTimerOption: SleepTimerOption = .off
+    @Published private(set) var sleepTimerRemaining: TimeInterval?
+
+    @Published var errorMessage: String?
+
+    // MARK: - Private AVFoundation & MediaPlayer
+
+    private let player = AVPlayer()
+    private var timeObserverToken: Any?
+    private var itemEndObserver: NSObjectProtocol?
+    private var itemFailedObserver: NSObjectProtocol?
+    private var statusObservation: NSKeyValueObservation?
+    private var loadTask: Task<Void, Never>?
+    private var lyricsTask: Task<Void, Never>?
+    private var artworkTask: Task<Void, Never>?
+    private var sleepTimer: Timer?
+
+    private var wasPlayingBeforeInterruption = false
+    private var cachedArtworkImage: UIImage?
+    private var cachedArtworkTrackID: String?
+    private var isSeekingManually = false
+
+    private init() {
+        player.automaticallyWaitsToMinimizeStalling = true
+        configureAudioSession()
+        configureRemoteCommands()
+        observeAudioSessionNotifications()
+        addPeriodicTimeObserver()
+    }
+
+    // MARK: - Public Playback Controls
+
+    func play(track: Track, in trackList: [Track]? = nil) {
+        if let list = trackList, !list.isEmpty {
+            queue = list
+            if let found = list.firstIndex(where: { $0.id == track.id }) {
+                currentIndex = found
+            } else {
+                queue.insert(track, at: 0)
+                currentIndex = 0
+            }
+        } else if let found = queue.firstIndex(where: { $0.id == track.id }) {
+            currentIndex = found
+        } else {
+            queue.insert(track, at: 0)
+            currentIndex = 0
+        }
+
+        startPlayingTrack(track)
+    }
+
+    func playQueue(_ tracks: [Track], startAt index: Int = 0) {
+        guard !tracks.isEmpty else { return }
+        let safeIndex = max(0, min(index, tracks.count - 1))
+        queue = tracks
+        currentIndex = safeIndex
+        startPlayingTrack(tracks[safeIndex])
+    }
+
+    func appendToQueue(_ track: Track) {
+        if !queue.contains(where: { $0.id == track.id }) {
+            queue.append(track)
+            HapticManager.shared.impact(.light)
+        }
+    }
+
+    func removeFromQueue(at offsets: IndexSet) {
+        guard !queue.isEmpty else { return }
+        let currentID = currentTrack?.id
+        queue.remove(atOffsets: offsets)
+        if let currentID, let newIndex = queue.firstIndex(where: { $0.id == currentID }) {
+            currentIndex = newIndex
+        } else if queue.isEmpty {
+            stop()
+        } else {
+            currentIndex = min(currentIndex, queue.count - 1)
+            startPlayingTrack(queue[currentIndex])
+        }
+    }
+
+    func togglePlayPause() {
+        guard currentTrack != nil else { return }
+        if isPlaying {
+            pause()
+        } else {
+            resume()
+        }
+        HapticManager.shared.impact(.medium)
+    }
+
+    func pause() {
+        player.pause()
+        isPlaying = false
+        updateNowPlayingInfo()
+    }
+
+    func resume() {
+        configureAudioSession()
+        player.play()
+        isPlaying = true
+        updateNowPlayingInfo()
+    }
+
+    func stop() {
+        loadTask?.cancel()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        currentTrack = nil
+        isPlaying = false
+        isLoading = false
+        currentTime = 0
+        duration = 0
+        lyrics = []
+        plainLyrics = nil
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+
+    func nextTrack(userInitiated: Bool = true) {
+        guard !queue.isEmpty else { return }
+
+        if !userInitiated && playbackMode == .singleLoop {
+            seek(to: 0)
+            resume()
+            return
+        }
+
+        switch playbackMode {
+        case .shuffle where queue.count > 1:
+            var randomIndex = Int.random(in: 0..<queue.count)
+            if randomIndex == currentIndex {
+                randomIndex = (currentIndex + 1) % queue.count
+            }
+            currentIndex = randomIndex
+        default:
+            currentIndex = (currentIndex + 1) % queue.count
+        }
+
+        if userInitiated {
+            HapticManager.shared.impact(.light)
+        }
+        startPlayingTrack(queue[currentIndex])
+    }
+
+    func previousTrack() {
+        guard !queue.isEmpty else { return }
+        if currentTime > 5 {
+            seek(to: 0)
+            HapticManager.shared.impact(.light)
+            return
+        }
+
+        if playbackMode == .shuffle, queue.count > 1 {
+            var randomIndex = Int.random(in: 0..<queue.count)
+            if randomIndex == currentIndex {
+                randomIndex = (currentIndex - 1 + queue.count) % queue.count
+            }
+            currentIndex = randomIndex
+        } else {
+            currentIndex = (currentIndex - 1 + queue.count) % queue.count
+        }
+
+        HapticManager.shared.impact(.light)
+        startPlayingTrack(queue[currentIndex])
+    }
+
+    func beginManualSeek() {
+        isSeekingManually = true
+    }
+
+    func seek(to seconds: TimeInterval) {
+        let clamped = max(0, min(seconds, max(duration, 1)))
+        let target = CMTime(seconds: clamped, preferredTimescale: 600)
+        currentTime = clamped
+        updateActiveLyricIndex(for: clamped)
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.isSeekingManually = false
+                self?.updateNowPlayingInfo()
+            }
+        }
+    }
+
+    func cyclePlaybackMode() {
+        playbackMode = playbackMode.next
+        HapticManager.shared.selection()
+    }
+
+    // MARK: - Sleep Timer
+
+    func setSleepTimer(_ option: SleepTimerOption) {
+        sleepTimer?.invalidate()
+        sleepTimer = nil
+        sleepTimerOption = option
+
+        switch option {
+        case .off:
+            sleepTimerRemaining = nil
+        case .endOfTrack:
+            sleepTimerRemaining = nil
+        default:
+            sleepTimerRemaining = TimeInterval(option.rawValue * 60)
+            sleepTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    guard let remaining = self.sleepTimerRemaining else { return }
+                    if remaining <= 1 {
+                        self.sleepTimer?.invalidate()
+                        self.sleepTimer = nil
+                        self.sleepTimerRemaining = nil
+                        self.sleepTimerOption = .off
+                        self.pause()
+                        HapticManager.shared.notification(.success)
+                    } else {
+                        self.sleepTimerRemaining = remaining - 1
+                    }
+                }
+            }
+        }
+        HapticManager.shared.selection()
+    }
+
+    // MARK: - Core Loading Pipeline
+
+    private func startPlayingTrack(_ track: Track) {
+        loadTask?.cancel()
+        lyricsTask?.cancel()
+        artworkTask?.cancel()
+        clearItemObservers()
+
+        currentTrack = track
+        errorMessage = nil
+        isLoading = true
+        isPlaying = false
+        isPlayingFromCache = false
+        currentTime = 0
+        duration = track.duration
+        lyrics = []
+        plainLyrics = nil
+        currentLyricIndex = 0
+
+        LibraryStore.shared.recordPlayed(track)
+        configureAudioSession()
+        updateNowPlayingInfo()
+        fetchLyrics(for: track)
+        fetchArtworkForNowPlaying(track: track)
+
+        loadTask = Task { [weak self] in
+            guard let self else { return }
+
+            // 1. 优先读取本地离线缓存（Documents/AudioCache）
+            if let localURL = AudioCacheManager.shared.localFileURL(for: track) {
+                guard !Task.isCancelled else { return }
+                self.isPlayingFromCache = true
+                let item = AVPlayerItem(url: localURL)
+                self.attachAndPlay(item: item, fallbackURLs: [], headers: [:])
+                return
+            }
+
+            // 2. 在线解析最高音质音频流并注入 Referer + UA
+            do {
+                let source = AudioSourceManager.shared.source(for: track.sourceID)
+                let stream = try await source.resolveStream(for: track)
+                guard !Task.isCancelled else { return }
+
+                let item = Self.makeStreamingItem(url: stream.url, headers: stream.headers)
+                self.attachAndPlay(
+                    item: item,
+                    fallbackURLs: stream.backupURLs,
+                    headers: stream.headers
+                )
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.isLoading = false
+                self.isPlaying = false
+                self.errorMessage = error.localizedDescription
+                HapticManager.shared.notification(.error)
+            }
+        }
+    }
+
+    private static func makeStreamingItem(url: URL, headers: [String: String]) -> AVPlayerItem {
+        let options: [String: Any] = headers.isEmpty
+            ? [:]
+            : ["AVURLAssetHTTPHeaderFieldsKey": headers]
+        let asset = AVURLAsset(url: url, options: options)
+        return AVPlayerItem(asset: asset)
+    }
+
+    private func attachAndPlay(
+        item: AVPlayerItem,
+        fallbackURLs: [URL],
+        headers: [String: String]
+    ) {
+        clearItemObservers()
+
+        statusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                switch observedItem.status {
+                case .readyToPlay:
+                    self.isLoading = false
+                    let itemSeconds = observedItem.duration.seconds
+                    if itemSeconds.isFinite && itemSeconds > 0 {
+                        self.duration = itemSeconds
+                    }
+                    self.updateNowPlayingInfo()
+                case .failed:
+                    if let nextFallback = fallbackURLs.first {
+                        let remaining = Array(fallbackURLs.dropFirst())
+                        let backupItem = Self.makeStreamingItem(url: nextFallback, headers: headers)
+                        self.attachAndPlay(item: backupItem, fallbackURLs: remaining, headers: headers)
+                    } else {
+                        self.isLoading = false
+                        self.isPlaying = false
+                        self.errorMessage = observedItem.error?.localizedDescription ?? "音频解码或流加载失败"
+                    }
+                default:
+                    break
+                }
+            }
+        }
+
+        itemEndObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.sleepTimerOption == .endOfTrack {
+                    self.sleepTimerOption = .off
+                    self.pause()
+                    return
+                }
+                self.nextTrack(userInitiated: false)
+            }
+        }
+
+        itemFailedObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] notification in
+            Task { @MainActor [weak self] in
+                let err = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+                self?.isLoading = false
+                self?.isPlaying = false
+                self?.errorMessage = err?.localizedDescription ?? "播放异常中断"
+            }
+        }
+
+        player.replaceCurrentItem(with: item)
+        player.play()
+        isPlaying = true
+        updateNowPlayingInfo()
+    }
+
+    private func clearItemObservers() {
+        statusObservation?.invalidate()
+        statusObservation = nil
+        if let observer = itemEndObserver {
+            NotificationCenter.default.removeObserver(observer)
+            itemEndObserver = nil
+        }
+        if let observer = itemFailedObserver {
+            NotificationCenter.default.removeObserver(observer)
+            itemFailedObserver = nil
+        }
+    }
+
+    // MARK: - Periodic Progress & Lyrics Sync
+
+    private func addPeriodicTimeObserver() {
+        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+        timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isSeekingManually else { return }
+                let seconds = time.seconds
+                guard seconds.isFinite, seconds >= 0 else { return }
+                self.currentTime = seconds
+                self.updateActiveLyricIndex(for: seconds)
+                if let itemDuration = self.player.currentItem?.duration.seconds,
+                   itemDuration.isFinite, itemDuration > 0 {
+                    self.duration = itemDuration
+                }
+            }
+        }
+    }
+
+    private func fetchLyrics(for track: Track) {
+        isFetchingLyrics = true
+        lyricsTask = Task { [weak self] in
+            let result = await LyricsService.shared.fetchLyrics(for: track)
+            guard !Task.isCancelled else { return }
+            self?.lyrics = result.syncedLines
+            self?.plainLyrics = result.plainLyrics
+            self?.isFetchingLyrics = false
+            self?.updateActiveLyricIndex(for: self?.currentTime ?? 0)
+        }
+    }
+
+    private func updateActiveLyricIndex(for time: TimeInterval) {
+        guard !lyrics.isEmpty else {
+            currentLyricIndex = 0
+            return
+        }
+        // 查找最后一个时间戳 <= 当前时间的歌词行
+        var active = 0
+        for (index, line) in lyrics.enumerated() {
+            if line.time <= time + 0.15 {
+                active = index
+            } else {
+                break
+            }
+        }
+        if active != currentLyricIndex {
+            currentLyricIndex = active
+        }
+    }
+
+    // MARK: - Audio Session, Interruptions & Remote Controls
+
+    private func configureAudioSession() {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playback, mode: .default, options: [])
+            try session.setActive(true)
+        } catch {
+            errorMessage = "音频会话初始化失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func observeAudioSessionNotifications() {
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            guard let userInfo = notification.userInfo,
+                  let typeRaw = userInfo[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: typeRaw)
+            else { return }
+
+            let optionsRaw = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
+
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                switch type {
+                case .began:
+                    self.wasPlayingBeforeInterruption = self.isPlaying
+                    if self.isPlaying {
+                        self.pause()
+                    }
+                case .ended:
+                    if options.contains(.shouldResume), self.wasPlayingBeforeInterruption {
+                        self.configureAudioSession()
+                        self.resume()
+                    }
+                    self.wasPlayingBeforeInterruption = false
+                @unknown default:
+                    break
+                }
+            }
+        }
+
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            guard let userInfo = notification.userInfo,
+                  let reasonRaw = userInfo[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw),
+                  reason == .oldDeviceUnavailable
+            else { return }
+
+            Task { @MainActor [weak self] in
+                self?.pause()
+            }
+        }
+    }
+
+    private func configureRemoteCommands() {
+        let commandCenter = MPRemoteCommandCenter.shared()
+
+        commandCenter.playCommand.isEnabled = true
+        commandCenter.playCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.resume() }
+            return .success
+        }
+
+        commandCenter.pauseCommand.isEnabled = true
+        commandCenter.pauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.pause() }
+            return .success
+        }
+
+        commandCenter.togglePlayPauseCommand.isEnabled = true
+        commandCenter.togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.togglePlayPause() }
+            return .success
+        }
+
+        commandCenter.nextTrackCommand.isEnabled = true
+        commandCenter.nextTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.nextTrack(userInitiated: true) }
+            return .success
+        }
+
+        commandCenter.previousTrackCommand.isEnabled = true
+        commandCenter.previousTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.previousTrack() }
+            return .success
+        }
+
+        commandCenter.changePlaybackPositionCommand.isEnabled = true
+        commandCenter.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let positionEvent = event as? MPChangePlaybackPositionCommandEvent else {
+                return .commandFailed
+            }
+            Task { @MainActor in
+                self?.seek(to: positionEvent.positionTime)
+            }
+            return .success
+        }
+    }
+
+    private func updateNowPlayingInfo() {
+        guard let track = currentTrack else {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
+
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: track.title,
+            MPMediaItemPropertyArtist: track.artist,
+            MPMediaItemPropertyPlaybackDuration: duration > 0 ? duration : track.duration,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
+        ]
+
+        if cachedArtworkTrackID == track.id, let image = cachedArtworkImage {
+            let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            info[MPMediaItemPropertyArtwork] = artwork
+        }
+
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func fetchArtworkForNowPlaying(track: Track) {
+        guard let url = track.coverURL else {
+            cachedArtworkImage = nil
+            cachedArtworkTrackID = nil
+            return
+        }
+
+        artworkTask = Task { [weak self] in
+            var request = URLRequest(url: url)
+            request.setValue(BilibiliCredentialStore.standardReferer + "/", forHTTPHeaderField: "Referer")
+            request.setValue(BilibiliCredentialStore.standardUserAgent, forHTTPHeaderField: "User-Agent")
+
+            guard let (data, _) = try? await URLSession.shared.data(for: request),
+                  let image = UIImage(data: data),
+                  !Task.isCancelled
+            else { return }
+
+            self?.cachedArtworkImage = image
+            self?.cachedArtworkTrackID = track.id
+            self?.updateNowPlayingInfo()
+        }
+    }
+}

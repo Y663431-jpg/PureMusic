@@ -1,0 +1,114 @@
+import SwiftUI
+
+struct MiniPlayerBar: View {
+    @EnvironmentObject private var player: AudioPlayerManager
+    let onExpand: () -> Void
+
+    var body: some View {
+        if let track = player.currentTrack {
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    ArtworkView(url: track.coverURL, cornerRadius: 10)
+                        .frame(width: 44, height: 44)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(track.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+
+                        HStack(spacing: 5) {
+                            if player.isPlayingFromCache {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(.green)
+                            }
+                            Text(player.isLoading ? "正在缓冲音频流..." : track.artist)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    PureGlassContainer(spacing: 8) {
+                        HStack(spacing: 8) {
+                            Button {
+                                player.togglePlayPause()
+                            } label: {
+                                Group {
+                                    if player.isLoading {
+                                        ProgressView()
+                                            .scaleEffect(0.8)
+                                    } else {
+                                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                                            .font(.system(size: 18, weight: .semibold))
+                                    }
+                                }
+                                .frame(width: 36, height: 36)
+                                .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                player.nextTrack(userInitiated: true)
+                            } label: {
+                                Image(systemName: "forward.fill")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .frame(width: 34, height: 34)
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+
+                // 底部超细播放进度指示条
+                GeometryReader { proxy in
+                    let ratio = player.duration > 0 ? min(1, max(0, player.currentTime / player.duration)) : 0
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.primary.opacity(0.12))
+                        Capsule()
+                            .fill(Color.accentColor)
+                            .frame(width: proxy.size.width * ratio)
+                    }
+                }
+                .frame(height: 2.5)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 4)
+            }
+            .pureGlassCard(cornerRadius: 22, interactive: true)
+            .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 8)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                HapticManager.shared.impact(.light)
+                onExpand()
+            }
+        }
+    }
+}
+
+struct MiniPlayerInsetModifier: ViewModifier {
+    @Binding var showFullPlayer: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                MiniPlayerBar {
+                    showFullPlayer = true
+                }
+            }
+    }
+}
+
+extension View {
+    func withMiniPlayerBar(showFullPlayer: Binding<Bool>) -> some View {
+        modifier(MiniPlayerInsetModifier(showFullPlayer: showFullPlayer))
+    }
+}
