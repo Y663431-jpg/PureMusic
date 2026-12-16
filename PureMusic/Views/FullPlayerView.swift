@@ -1,3 +1,5 @@
+import AVKit
+import MediaPlayer
 import SwiftUI
 
 struct FullPlayerView: View {
@@ -20,86 +22,68 @@ struct FullPlayerView: View {
         var id: String { rawValue }
     }
 
+    @Namespace private var transition
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var showingLyrics: Bool { displayTab == .lyrics }
+    private var art: URL? { player.currentTrack?.coverURL }
+
     var body: some View {
         GeometryReader { geo in
-            let horizontalPadding: CGFloat = 24
-            let coverSide = max(
-                180,
-                min(geo.size.width - horizontalPadding * 2, geo.size.height * (player.roaming ? 0.33 : 0.39))
-            )
-
-            ZStack {
-                // 纯黑底色 #000000 + 极低透明度封面模糊微光（完全锁定在背景层，不影响前景布局）
-                Color.black.ignoresSafeArea()
-
-                if let track = player.currentTrack {
-                    ArtworkView(url: track.coverURL, cornerRadius: 0)
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .blur(radius: 76)
-                        .opacity(0.16)
-                        .clipped()
-                        .ignoresSafeArea()
-                        .allowsHitTesting(false)
+            let compact = geo.size.height < 675
+            let wide = geo.size.width > geo.size.height
+            VStack(spacing: 0) {
+                Button { dismiss() } label: {
+                    Capsule().fill(.white.opacity(0.46)).frame(width: 38, height: 5)
+                        .frame(maxWidth: .infinity).frame(height: compact ? 28 : 40)
+                        .contentShape(Rectangle())
                 }
+                .accessibilityLabel("收起播放器")
+                .simultaneousGesture(DragGesture().onEnded { if $0.translation.height > 28 { dismiss() } })
 
-                LinearGradient(
-                    colors: [Color.black.opacity(0.52), Color.black.opacity(0.88), Color.black],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-
-                // 主前景内容容器
-                VStack(spacing: 0) {
-                    topBar
-                        .padding(.horizontal, horizontalPadding)
-                        .padding(.top, 8)
-                        .padding(.bottom, 12)
-
-                    if player.roaming {
-                        HStack {
-                            Label(player.radioReason, systemImage: "waveform")
-                                .font(.caption).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
-                            Spacer()
-                            Button(action: player.dislike) {
-                                Label("不喜欢", systemImage: "hand.thumbsdown")
-                                    .font(.subheadline).padding(.horizontal, 12).frame(height: 40)
-                                    .pureGlassCapsule()
-                            }
-                            .foregroundStyle(.white)
-                        }
-                        .padding(.horizontal, horizontalPadding)
-                    }
-
-                    if let error = player.errorMessage {
-                        errorBanner(error)
-                            .padding(.horizontal, horizontalPadding)
-                            .padding(.bottom, 8)
-                    }
-
-                    // 中央展示区：1:1 官方专辑封面 / 同步与静态歌词
-                    Group {
-                        if displayTab == .artwork {
-                            artworkStage(coverSide: coverSide, horizontalPadding: horizontalPadding)
-                        } else {
-                            lyricsStage(horizontalPadding: horizontalPadding)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    // 下半区控制模块（进度条 + 5键主控 + 4键工整底部工具栏）
-                    VStack(spacing: 18) {
-                        progressBarSection
-                        mainControlsSection
-                        bottomFourButtonBar
-                    }
-                    .padding(.horizontal, horizontalPadding)
-                    .padding(.top, 12)
-                    .padding(.bottom, max(16, geo.safeAreaInsets.bottom > 0 ? 12 : 20))
+                if let error = player.errorMessage {
+                    errorBanner(error).lineLimit(2)
                 }
-                .frame(width: geo.size.width, height: geo.size.height)
+                if wide {
+                    HStack(spacing: 30) {
+                        stage
+                        VStack(spacing: 8) {
+                            metadata
+                            controls(compact: true)
+                        }.frame(width: geo.size.width * 0.43)
+                    }
+                } else {
+                    VStack(spacing: compact ? 8 : 16) {
+                        if showingLyrics { metadata }
+                        stage
+                        if !showingLyrics { metadata }
+                        controls(compact: compact)
+                    }
+                }
             }
+            .frame(maxWidth: 620)
+            .padding(.horizontal, min(36, geo.size.width * 0.078))
+            .padding(.bottom, compact ? 4 : 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .foregroundStyle(.white)
+            .buttonStyle(.plain)
+            .background {
+                ZStack {
+                    Color.black
+                    if let art {
+                        ArtworkView(url: art, cornerRadius: 0)
+                            .scaleEffect(1.45).blur(radius: 72).saturation(1.45)
+                            .id(art).transition(.opacity)
+                    }
+                    LinearGradient(colors: [.black.opacity(0.34), .black.opacity(0.46), .black.opacity(0.76)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.65), value: art)
+                .clipped().ignoresSafeArea()
+            }
+        }
+        .preferredColorScheme(.dark)
+        .onChange(of: player.currentTrack?.id) { _, _ in
+            if isDraggingSlider { isDraggingSlider = false }
         }
         .toolbarColorScheme(.dark, for: .navigationBar)
         .sheet(isPresented: $showQueueSheet) {
@@ -132,296 +116,150 @@ struct FullPlayerView: View {
         }
     }
 
-    // MARK: - 1. 顶部栏（左下拉收起 / 中「封面 | 歌词」液态玻璃胶囊 / 右定时与更多）
-
-    private var topBar: some View {
-        HStack(spacing: 12) {
-            Button {
-                HapticManager.shared.impact(.light)
-                dismiss()
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
-                    .pureGlassCircle(interactive: true)
-            }
-            .buttonStyle(.plain)
-
-            Spacer(minLength: 8)
-
-            HStack(spacing: 4) {
-                ForEach(PlayerDisplayTab.allCases) { tab in
-                    let isSelected = displayTab == tab
-                    Button {
-                        HapticManager.shared.selection()
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                            displayTab = tab
-                        }
-                    } label: {
-                        Text(tab.rawValue)
-                            .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? .white : .white.opacity(0.60))
-                            .frame(width: 68, height: 32)
-                            .background {
-                                if isSelected {
-                                    Capsule()
-                                        .fill(Color.white.opacity(0.20))
-                                }
-                            }
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(4)
-            .pureGlassCapsule(interactive: false)
-
-            Spacer(minLength: 8)
-
-            Menu {
-                Button {
-                    showSleepTimerDialog = true
-                } label: {
-                    Label("定时关闭", systemImage: "moon.zzz")
-                }
-
-                Button {
-                    showQualitySheet = true
-                } label: {
-                    Label("音质信息（\(player.currentQualityLabel)）", systemImage: "hifispeaker")
-                }
-
-                Button {
-                    showAddToPlaylist = true
-                } label: {
-                    Label("添加到歌单", systemImage: "text.badge.plus")
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
-                    .pureGlassCircle(interactive: true)
-            }
-            .tint(.white)
-            .disabled(player.currentTrack == nil)
-        }
-        .frame(height: 44)
-    }
-
-    // MARK: - 2 & 3. 1:1 官方圆角大封面 + 歌曲信息栏与红心
-
-    private func artworkStage(coverSide: CGFloat, horizontalPadding: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            Spacer(minLength: 6)
-
-            ArtworkView(url: player.currentTrack?.coverURL, cornerRadius: 20)
-                .frame(width: coverSide, height: coverSide)
-                .scaleEffect(player.isPlaying ? 1.0 : 0.94)
-                .shadow(color: .black.opacity(0.58), radius: 24, y: 12)
-                .animation(.spring(response: 0.42, dampingFraction: 0.8), value: player.isPlaying)
-                .onTapGesture {
-                    HapticManager.shared.selection()
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        displayTab = .lyrics
-                    }
-                }
-
-            Spacer(minLength: 14)
-
-            if let track = player.currentTrack {
-                HStack(alignment: .center, spacing: 14) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(track.title)
-                            .font(.title3.weight(.bold))
-                            .foregroundStyle(.white)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-
-                        HStack(spacing: 8) {
-                            let artistSubtitle = [track.artist, track.album]
-                                .compactMap { $0 }
-                                .filter { !$0.isEmpty }
-                                .joined(separator: " · ")
-
-                            Text(artistSubtitle)
-                                .font(.subheadline)
-                                .foregroundStyle(.white.opacity(0.68))
-                                .lineLimit(1)
-
-                            Button {
-                                HapticManager.shared.selection()
-                                showQualitySheet = true
-                            } label: {
-                                qualityBadge(label: player.currentQualityLabel)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-
-                    Spacer(minLength: 6)
-
-                    Button {
-                        library.toggleFavorite(track)
-                    } label: {
-                        Image(systemName: library.isFavorite(track) ? "heart.fill" : "heart")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundStyle(library.isFavorite(track) ? .pink : .white)
-                            .frame(width: 44, height: 44)
-                            .pureGlassCircle(interactive: true)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, horizontalPadding)
-            }
+    private func toggleLyrics() {
+        HapticManager.shared.selection()
+        withAnimation(reduceMotion ? nil : .spring(duration: 0.42, bounce: 0.08)) {
+            displayTab = showingLyrics ? .artwork : .lyrics
         }
     }
 
-    private func qualityBadge(label: String) -> some View {
-        let accent: Color = {
-            if label.contains("FLAC") || label.contains("无损") {
-                return Color(red: 1.0, green: 0.82, blue: 0.36)
-            } else if label.contains("320K") || label.contains("离线") {
-                return Color(red: 0.42, green: 0.90, blue: 0.62)
-            } else if label.contains("192K") || label.contains("128K") {
-                return Color(red: 0.45, green: 0.78, blue: 1.0)
-            }
-            return Color.white.opacity(0.85)
-        }()
-
-        return HStack(spacing: 4) {
-            if player.isPlayingFromCache {
-                Image(systemName: "arrow.down.circle.fill")
-                    .font(.system(size: 9))
-            }
-            Text(label)
-                .font(.system(size: 10, weight: .semibold))
-                .lineLimit(1)
-        }
-        .foregroundStyle(accent)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(
-            Capsule()
-                .fill(accent.opacity(0.14))
-        )
-        .overlay(
-            Capsule()
-                .strokeBorder(accent.opacity(0.35), lineWidth: 0.6)
-        )
+    private func cover(side: CGFloat) -> some View {
+        ArtworkView(url: art, cornerRadius: side < 80 ? 8 : 14)
+            .id(art)
+            .frame(width: side, height: side)
+            .overlay(RoundedRectangle(cornerRadius: side < 80 ? 8 : 14).strokeBorder(.white.opacity(0.1)))
+            .shadow(color: .black.opacity(0.32), radius: side * 0.055, y: side * 0.035)
+            .matchedGeometryEffect(id: "cover", in: transition)
     }
 
-    // MARK: - Synced & Static Lyrics Stage
-
-    private func lyricsStage(horizontalPadding: CGFloat) -> some View {
-        VStack(spacing: 10) {
-            if let track = player.currentTrack {
-                VStack(spacing: 4) {
-                    Text(track.title)
-                        .font(.headline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    HStack(spacing: 8) {
-                        Text(track.artist)
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.65))
-                            .lineLimit(1)
-                        qualityBadge(label: player.currentQualityLabel)
-                    }
-                }
-                .padding(.horizontal, horizontalPadding)
-            }
-
-            if player.isFetchingLyrics {
-                VStack(spacing: 10) {
-                    ProgressView()
-                        .tint(.white)
-                    Text("正在匹配同步歌词...")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.65))
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if !player.lyrics.isEmpty {
-                ScrollViewReader { proxy in
-                    ScrollView(showsIndicators: false) {
-                        LazyVStack(spacing: 18) {
-                            Color.clear.frame(height: 52)
-
-                            ForEach(Array(player.lyrics.enumerated()), id: \.element.id) { index, line in
-                                let isCurrent = index == player.currentLyricIndex
-                                Text(line.text)
-                                    .font(isCurrent ? .title3.weight(.bold) : .body.weight(.medium))
-                                    .foregroundStyle(isCurrent ? .white : .white.opacity(0.38))
-                                    .multilineTextAlignment(.center)
-                                    .scaleEffect(isCurrent ? 1.03 : 1.0)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.horizontal, horizontalPadding)
-                                    .id(index)
-                                    .contentShape(Rectangle())
-                                    .onTapGesture {
-                                        HapticManager.shared.selection()
-                                        player.seek(to: line.time)
-                                    }
-                                    .animation(.easeInOut(duration: 0.2), value: isCurrent)
-                            }
-
-                            if let src = player.lyricsSourceLabel {
-                                Text("歌词来源：\(src)")
-                                    .font(.caption2)
-                                    .foregroundStyle(.white.opacity(0.35))
-                                    .padding(.top, 12)
-                            }
-
-                            Color.clear.frame(height: 68)
-                        }
-                    }
-                    .onChange(of: player.currentLyricIndex) { _, newIndex in
-                        withAnimation(.easeInOut(duration: 0.35)) {
-                            proxy.scrollTo(newIndex, anchor: .center)
-                        }
-                    }
-                    .onAppear {
-                        proxy.scrollTo(player.currentLyricIndex, anchor: .center)
-                    }
-                }
-            } else if let plain = player.plainLyrics, !plain.isEmpty {
-                ScrollView(showsIndicators: false) {
-                    VStack(spacing: 14) {
-                        if let src = player.lyricsSourceLabel {
-                            Text(src)
-                                .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.45))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 3)
-                                .background(Capsule().fill(Color.white.opacity(0.08)))
-                        }
-
-                        Text(plain)
-                            .font(.body)
-                            .foregroundStyle(.white.opacity(0.82))
-                            .multilineTextAlignment(.center)
-                            .lineSpacing(10)
-                            .frame(maxWidth: .infinity)
-                            .padding(.horizontal, horizontalPadding)
-                    }
-                    .padding(.vertical, 20)
-                }
+    private var stage: some View {
+        GeometryReader { proxy in
+            let size = proxy.size
+            if showingLyrics {
+                SyncedLyrics().id(player.currentTrack?.id)
             } else {
-                VStack(spacing: 10) {
-                    Image(systemName: "quote.bubble")
-                        .font(.system(size: 32))
-                        .foregroundStyle(.white.opacity(0.4))
-                    Text("暂未匹配到歌词")
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.65))
+                Button(action: toggleLyrics) {
+                    cover(side: max(1, min(size.width, size.height - 12)))
+                        .scaleEffect(player.isPlaying || reduceMotion ? 1 : 0.84)
+                        .animation(reduceMotion ? nil : .spring(duration: 0.46), value: player.isPlaying)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityLabel("显示歌词")
+                .frame(width: size.width, height: size.height)
+                .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { gesture in
+                    if gesture.translation.height > 75 { dismiss() }
+                })
             }
         }
     }
 
-    // MARK: - 4. 进度条区域
+    private var metadata: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                if showingLyrics {
+                    Button(action: toggleLyrics) { cover(side: 52) }.accessibilityLabel("显示封面")
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(player.currentTrack?.title ?? "未在播放")
+                        .font(.system(size: showingLyrics ? 18 : 22, weight: .bold))
+                    Text(player.currentTrack?.artist ?? "PureMusic")
+                        .font(.system(size: showingLyrics ? 16 : 20)).foregroundStyle(.white.opacity(0.68))
+                }
+                .lineLimit(1).minimumScaleFactor(0.84)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if let track = player.currentTrack {
+                    Button { library.toggleFavorite(track) } label: {
+                        Image(systemName: library.isFavorite(track) ? "star.fill" : "star")
+                            .contentTransition(.symbolEffect(.replace))
+                            .frame(width: 36, height: 40)
+                    }.accessibilityLabel(library.isFavorite(track) ? "取消收藏" : "收藏")
+                    Menu {
+                        Button { showQualitySheet = true } label: {
+                            Label(player.currentQualityLabel, systemImage: "waveform")
+                        }
+                        if cacheManager.isCached(track) {
+                            Label("已缓存", systemImage: "checkmark.circle")
+                        } else if let progress = cacheManager.downloadProgress[track.id] {
+                            Button("取消缓存 · \(Int(progress * 100))%") { cacheManager.cancelDownload(trackID: track.id) }
+                        } else {
+                            Button { cacheManager.download(track: track) } label: {
+                                Label("离线缓存", systemImage: "arrow.down.circle")
+                            }
+                        }
+                        Button { showAddToPlaylist = true } label: {
+                            Label("添加到歌单", systemImage: "text.badge.plus")
+                        }
+                        Button { showSleepTimerDialog = true } label: {
+                            Label("定时关闭 · \(player.sleepTimerOption.title)", systemImage: "moon.zzz")
+                        }
+                        Button { player.cyclePlaybackMode() } label: {
+                            Label(player.roaming ? "退出私人漫游" : "播放模式 · \(player.playbackMode.title)",
+                                  systemImage: player.playbackMode.iconName)
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis").font(.headline.bold())
+                            .frame(width: 32, height: 32).pureGlassCircle()
+                    }.accessibilityLabel("更多")
+                }
+            }
+            if player.roaming {
+                HStack {
+                    Label(player.radioReason, systemImage: "waveform").lineLimit(1)
+                    Spacer()
+                    Button(action: player.dislike) {
+                        Label("不喜欢", systemImage: "hand.thumbsdown").frame(height: 32)
+                    }
+                }.font(.footnote).foregroundStyle(.white.opacity(0.8))
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func controls(compact: Bool) -> some View {
+        VStack(spacing: compact ? 4 : 14) {
+            progressBarSection
+            HStack {
+                transport("backward.fill", "上一首") { player.previousTrack() }
+                Spacer()
+                Button { player.togglePlayPause() } label: {
+                    Group {
+                        if player.isLoading { ProgressView().tint(.white).controlSize(.large) }
+                        else { Image(systemName: player.isPlaying ? "pause.fill" : "play.fill") }
+                    }
+                    .font(.system(size: compact ? 38 : 46, weight: .bold))
+                    .frame(width: 64, height: compact ? 48 : 64)
+                }.accessibilityLabel(player.isPlaying ? "暂停" : "播放")
+                Spacer()
+                transport("forward.fill", "下一首") { player.nextTrack() }
+            }.padding(.horizontal, 24)
+
+            HStack(spacing: 10) {
+                Image(systemName: "speaker.fill")
+                SystemVolume().frame(maxWidth: .infinity).frame(height: 30)
+                Image(systemName: "speaker.wave.3.fill")
+            }.font(.caption).foregroundStyle(.white.opacity(0.67))
+
+            HStack {
+                Button(action: toggleLyrics) {
+                    Image(systemName: "quote.bubble").frame(width: 44, height: 40)
+                        .background(.white.opacity(showingLyrics ? 0.22 : 0), in: RoundedRectangle(cornerRadius: 11))
+                }.accessibilityLabel(showingLyrics ? "返回封面" : "歌词")
+                Spacer()
+                RoutePicker().frame(width: 44, height: 44)
+                Spacer()
+                Button { showQueueSheet = true } label: {
+                    Image(systemName: "list.bullet").frame(width: 44, height: 44)
+                }.accessibilityLabel("播放队列")
+            }
+            .padding(.horizontal, 22).font(.system(size: 21, weight: .medium))
+            .foregroundStyle(.white.opacity(0.85))
+        }.fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func transport(_ symbol: String, _ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 29, weight: .bold)).frame(width: 50, height: 48)
+        }.accessibilityLabel(title)
+    }
 
     private var progressBarSection: some View {
         let maxDuration = max(player.duration, 1)
@@ -437,6 +275,7 @@ struct FullPlayerView: View {
                 ),
                 in: 0...maxDuration,
                 onEditingChanged: { editing in
+                    if editing { dragSliderTime = player.currentTime }
                     isDraggingSlider = editing
                     if editing {
                         player.beginManualSeek()
@@ -450,208 +289,12 @@ struct FullPlayerView: View {
             HStack {
                 Text(Track.formatTime(displayedTime))
                 Spacer()
-                Text(Track.formatTime(player.duration))
+                Text("−" + Track.formatTime(max(0, player.duration - displayedTime)))
             }
             .font(.caption.monospacedDigit())
             .foregroundStyle(.white.opacity(0.75))
             .padding(.horizontal, 2)
         }
-    }
-
-    // MARK: - 5. 5键对称横排主控制栏
-
-    private var mainControlsSection: some View {
-        PureGlassContainer(spacing: 14) {
-            HStack(spacing: 0) {
-                Button {
-                    player.cyclePlaybackMode()
-                } label: {
-                    Image(systemName: player.roaming ? "dot.radiowaves.left.and.right" : player.playbackMode.iconName)
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(player.playbackMode == .listLoop ? .white.opacity(0.88) : Color.accentColor)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                Spacer()
-
-                Button {
-                    player.previousTrack()
-                } label: {
-                    Image(systemName: "backward.fill")
-                        .font(.system(size: 26, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 48, height: 48)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                Spacer()
-
-                Button {
-                    player.togglePlayPause()
-                } label: {
-                    Group {
-                        if player.isLoading {
-                            ProgressView()
-                                .tint(.white)
-                        } else {
-                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: 28, weight: .bold))
-                                .foregroundStyle(.white)
-                                .offset(x: player.isPlaying ? 0 : 2)
-                        }
-                    }
-                    .frame(width: 68, height: 68)
-                    .pureGlassCircle(tint: .accentColor, interactive: true)
-                }
-                .buttonStyle(.plain)
-
-                Spacer()
-
-                Button {
-                    player.nextTrack(userInitiated: true)
-                } label: {
-                    Image(systemName: "forward.fill")
-                        .font(.system(size: 26, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 48, height: 48)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                Spacer()
-
-                Button {
-                    HapticManager.shared.impact(.light)
-                    showQueueSheet = true
-                } label: {
-                    Image(systemName: "list.bullet")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-
-    // MARK: - 6. 底部 4 键工整液态玻璃工具栏（缓存 / 音质信息 / 歌单添加 / 定时关闭）
-
-    private var bottomFourButtonBar: some View {
-        PureGlassContainer(spacing: 10) {
-            HStack(spacing: 10) {
-                cacheActionButton
-                qualityActionButton
-                addToPlaylistButton
-                sleepTimerButton
-            }
-        }
-    }
-
-    private var cacheActionButton: some View {
-        let track = player.currentTrack
-        let isCached = track.map { cacheManager.isCached($0) } ?? false
-        let progress = track.flatMap { cacheManager.downloadProgress[$0.id] }
-
-        let iconName: String = {
-            if isCached { return "checkmark.circle.fill" }
-            if progress != nil { return "arrow.down.circle.dotted" }
-            return "arrow.down.circle"
-        }()
-
-        let titleText: String = {
-            if isCached { return "已缓存" }
-            if let p = progress { return "\(Int(p * 100))%" }
-            return "缓存"
-        }()
-
-        return glassToolButton(
-            icon: iconName,
-            iconColor: isCached ? .green : .white,
-            title: titleText
-        ) {
-            guard let track else { return }
-            if isCached {
-                HapticManager.shared.selection()
-            } else if progress != nil {
-                cacheManager.cancelDownload(trackID: track.id)
-            } else {
-                HapticManager.shared.impact(.light)
-                cacheManager.download(track: track)
-            }
-        }
-    }
-
-    private var qualityActionButton: some View {
-        glassToolButton(
-            icon: "hifispeaker.fill",
-            iconColor: .white,
-            title: player.currentShortQualityLabel
-        ) {
-            HapticManager.shared.selection()
-            showQualitySheet = true
-        }
-    }
-
-    private var addToPlaylistButton: some View {
-        glassToolButton(
-            icon: "text.badge.plus",
-            iconColor: .white,
-            title: "加歌单"
-        ) {
-            guard player.currentTrack != nil else { return }
-            HapticManager.shared.impact(.light)
-            showAddToPlaylist = true
-        }
-    }
-
-    private var sleepTimerButton: some View {
-        let isActive = player.sleepTimerOption != .off
-        let label: String = {
-            if let remaining = player.sleepTimerRemaining {
-                return Track.formatTime(remaining)
-            }
-            if player.sleepTimerOption == .endOfTrack {
-                return "播完停"
-            }
-            return "定时关闭"
-        }()
-
-        return glassToolButton(
-            icon: "moon.zzz.fill",
-            iconColor: isActive ? .orange : .white,
-            title: label
-        ) {
-            HapticManager.shared.selection()
-            showSleepTimerDialog = true
-        }
-    }
-
-    private func glassToolButton(
-        icon: String,
-        iconColor: Color,
-        title: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(iconColor)
-                Text(title)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 54)
-            .pureGlassCard(cornerRadius: 16, interactive: true)
-        }
-        .buttonStyle(.plain)
     }
 
     private func errorBanner(_ message: String) -> some View {
@@ -670,6 +313,112 @@ struct FullPlayerView: View {
 }
 
 // MARK: - 音质轨道详情与切换弹窗
+
+private struct SystemVolume: UIViewRepresentable {
+    func makeUIView(context: Context) -> MPVolumeView {
+        let view = MPVolumeView()
+        view.showsRouteButton = false
+        view.tintColor = .white.withAlphaComponent(0.78)
+        return view
+    }
+
+    func updateUIView(_ view: MPVolumeView, context: Context) {}
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: MPVolumeView, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 180, height: 30)
+    }
+}
+
+private struct RoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.tintColor = .white.withAlphaComponent(0.85)
+        picker.activeTintColor = .systemBlue
+        return picker
+    }
+
+    func updateUIView(_ view: AVRoutePickerView, context: Context) {}
+}
+
+private struct SyncedLyrics: View {
+    @EnvironmentObject private var player: AudioPlayerManager
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var browsing = false
+    @State private var resumeTask: Task<Void, Never>?
+
+    var body: some View {
+        GeometryReader { geo in
+            let height = geo.size.height
+            if player.isFetchingLyrics {
+                ProgressView("正在匹配歌词…").tint(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if !player.lyrics.isEmpty {
+                ScrollViewReader { proxy in
+                    ScrollView(showsIndicators: false) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(player.lyrics.enumerated()), id: \.element.id) { i, line in
+                                lyric(line, index: i, width: geo.size.width).id(i)
+                            }
+                        }
+                        .padding(.top, height * 0.32)
+                        .padding(.bottom, height * 0.68)
+                    }
+                    .mask(LinearGradient(stops: [
+                        .init(color: .clear, location: 0), .init(color: .black, location: 0.1),
+                        .init(color: .black, location: 0.85), .init(color: .clear, location: 1)
+                    ], startPoint: .top, endPoint: .bottom))
+                    .simultaneousGesture(DragGesture(minimumDistance: 9)
+                        .onChanged { _ in
+                            resumeTask?.cancel()
+                            browsing = true
+                        }
+                        .onEnded { _ in
+                            resumeTask = Task { @MainActor in
+                                try? await Task.sleep(for: .seconds(4))
+                                if !Task.isCancelled { browsing = false }
+                            }
+                        })
+                    .onDisappear { resumeTask?.cancel() }
+                    .onAppear { proxy.scrollTo(player.currentLyricIndex, anchor: UnitPoint(x: 0.5, y: 0.34)) }
+                    .onChange(of: player.currentLyricIndex) { _, _ in follow(proxy) }
+                    .onChange(of: browsing) { _, _ in follow(proxy) }
+                }
+            } else if let plain = player.plainLyrics, !plain.isEmpty {
+                ScrollView { Text(plain).font(.title2.bold()).lineSpacing(10).frame(maxWidth: .infinity, alignment: .leading) }
+            } else {
+                ContentUnavailableView("暂无歌词", systemImage: "quote.bubble")
+            }
+        }
+    }
+
+    private func follow(_ proxy: ScrollViewProxy) {
+        guard !browsing else { return }
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.48)) {
+            proxy.scrollTo(player.currentLyricIndex, anchor: UnitPoint(x: 0.5, y: 0.34))
+        }
+    }
+
+    private func lyric(_ line: LyricLine, index: Int, width: CGFloat) -> some View {
+        let distance = abs(index - player.currentLyricIndex)
+        return Button {
+            resumeTask?.cancel()
+            HapticManager.shared.selection()
+            player.seek(to: line.time)
+            browsing = false
+        } label: {
+            Text(line.text)
+                .font(.system(size: min(34, max(23, width * 0.09)), weight: .bold))
+                .multilineTextAlignment(.leading).lineSpacing(4)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 13)
+                .foregroundStyle(.white.opacity(distance == 0 ? 1 : browsing ? 0.74 : 0.42))
+                .blur(radius: browsing || reduceMotion || distance < 2 ? 0 : 1.1)
+                .scaleEffect(distance == 0 || reduceMotion ? 1 : 0.95, anchor: .leading)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: distance)
+                .contentShape(Rectangle())
+        }
+    }
+}
 
 private struct QualitySelectorSheet: View {
     @Environment(\.dismiss) private var dismiss
