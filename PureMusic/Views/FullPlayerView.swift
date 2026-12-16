@@ -11,6 +11,7 @@ struct FullPlayerView: View {
 
     @State private var displayTab: PlayerDisplayTab = .artwork
     @State private var isDraggingSlider = false
+    @State private var hasDragUpdate = false
     @State private var dragSliderTime: TimeInterval = 0
     @State private var showQueueSheet = false
     @State private var showAddToPlaylist = false
@@ -90,6 +91,21 @@ struct FullPlayerView: View {
         .onChange(of: player.currentTrack?.id) { _, _ in
             if isDraggingSlider {
                 isDraggingSlider = false
+                hasDragUpdate = false
+                player.cancelManualSeek()
+            }
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase != .active && isDraggingSlider {
+                isDraggingSlider = false
+                hasDragUpdate = false
+                player.cancelManualSeek()
+            }
+        }
+        .onDisappear {
+            if isDraggingSlider {
+                isDraggingSlider = false
+                hasDragUpdate = false
                 player.cancelManualSeek()
             }
         }
@@ -291,7 +307,7 @@ struct FullPlayerView: View {
     }
 
     private var progressBarSection: some View {
-        let maxDuration = max(player.duration, 1)
+        let maxDuration = max(player.duration, player.currentTrack?.duration ?? 0, 1)
         let displayedTime = isDraggingSlider ? dragSliderTime : player.currentTime
 
         return VStack(spacing: 6) {
@@ -299,13 +315,15 @@ struct FullPlayerView: View {
                 value: Binding(
                     get: { min(max(0, displayedTime), maxDuration) },
                     set: { newValue in
-                        dragSliderTime = min(max(0, newValue), maxDuration)
+                        let clamped = min(max(0, newValue), maxDuration)
+                        dragSliderTime = clamped
+                        hasDragUpdate = true
                     }
                 ),
                 in: 0...maxDuration,
                 onEditingChanged: { editing in
                     if editing {
-                        if !isDraggingSlider {
+                        if !isDraggingSlider && !hasDragUpdate {
                             dragSliderTime = player.currentTime
                         }
                         isDraggingSlider = true
@@ -313,6 +331,7 @@ struct FullPlayerView: View {
                     } else {
                         let targetTime = dragSliderTime
                         isDraggingSlider = false
+                        hasDragUpdate = false
                         player.seek(to: targetTime)
                     }
                 }
@@ -322,7 +341,7 @@ struct FullPlayerView: View {
             HStack {
                 Text(Track.formatTime(displayedTime))
                 Spacer()
-                Text("−" + Track.formatTime(max(0, player.duration - displayedTime)))
+                Text("−" + Track.formatTime(max(0, maxDuration - displayedTime)))
             }
             .font(.caption.monospacedDigit())
             .foregroundStyle(.white.opacity(0.75))

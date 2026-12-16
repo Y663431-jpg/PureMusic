@@ -367,8 +367,8 @@ private final class ProxySessionDispatcher: NSObject, URLSessionDataDelegate, @u
 // MARK: - Per-Connection Stream Handler
 
 private final class ProxyConnectionHandler: @unchecked Sendable {
-    private static let highWaterMarkBytes = 1_048_576  // 1 MB 背压阈值
-    private static let lowWaterMarkBytes = 393_216     // 384 KB 恢复阈值
+    private static let highWaterMarkBytes = 2_097_152  // 2 MB 背压阈值
+    private static let lowWaterMarkBytes = 524_288     // 512 KB 恢复阈值
 
     private let connection: NWConnection
     private let connectionQueue: DispatchQueue

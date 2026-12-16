@@ -39,7 +39,7 @@ final class AudioPlayerManager: ObservableObject {
         guard position.isFinite else { return currentTime }
         if let target = lastSeekTargetTime,
            let completedAt = lastSeekCompletionDate,
-           Date().timeIntervalSince(completedAt) < 1.5,
+           Date().timeIntervalSince(completedAt) < 0.6,
            abs(position - target) > 2.5 {
             return currentTime
         }
@@ -64,6 +64,7 @@ final class AudioPlayerManager: ObservableObject {
     private var itemEndObserver: NSObjectProtocol?
     private var itemFailedObserver: NSObjectProtocol?
     private var statusObservation: NSKeyValueObservation?
+    private var readyItemIdentifier: ObjectIdentifier?
     private var timeControlObservation: NSKeyValueObservation?
     private var loadTask: Task<Void, Never>?
     private var switchTask: Task<Void, Never>?
@@ -78,10 +79,18 @@ final class AudioPlayerManager: ObservableObject {
     private var isSeekInFlight = false
     private var seekRequestID: UInt64 = 0
     private var seekDebounceTask: Task<Void, Never>?
+    private var seekTimeoutTask: Task<Void, Never>?
     private var seekPostWatchdogTask: Task<Void, Never>?
     private var pendingSeekTime: TimeInterval?
     private var lastSeekTargetTime: TimeInterval?
     private var lastSeekCompletionDate: Date?
+
+    // 在线流后台临时缓存与本地无缝切换状态（根治 iOS AVPlayer 对 HTTP 流式 FLAC 的 seek 硬伤）
+    private var currentCandidate: AudioStreamCandidate?
+    private var currentRemainingCandidates: [AudioStreamCandidate] = []
+    private var currentTempLocalURL: URL?
+    private var isPlayingFromTempLocalFile = false
+    private var pendingLocalSwitchSeek: (target: TimeInterval, shouldResume: Bool)?
 
     @Published private(set) var roaming = false
     @Published private(set) var preparingRadio = false
@@ -395,6 +404,7 @@ final class AudioPlayerManager: ObservableObject {
         leaveRadio()
         clearItemObservers()
         cancelPendingSeekState()
+        resetTempLocalStreamState(cancelPrefetch: true)
         LocalAudioProxyServer.shared.cancelAllActiveConnections()
         generation = UUID()
         loadTask?.cancel()
@@ -482,23 +492,27 @@ final class AudioPlayerManager: ObservableObject {
     func beginManualSeek() {
         isSeekingManually = true
         seekDebounceTask?.cancel()
+        seekTimeoutTask?.cancel()
         seekPostWatchdogTask?.cancel()
     }
 
     func cancelManualSeek() {
         if !isSeekInFlight {
             isSeekingManually = false
+            syncTimeFromPlayerNow()
         }
     }
 
     func seek(to seconds: TimeInterval, debounce: Bool = false) {
-        let maxBound = max(duration, currentTrack?.duration ?? 0)
-        let clamped = maxBound > 0 ? max(0, min(seconds, maxBound)) : max(0, seconds)
+        let effectiveDuration = resolveEffectiveDuration()
+        let clamped = effectiveDuration > 0 ? max(0, min(seconds, effectiveDuration)) : max(0, seconds)
 
         isSeekingManually = true
         isSeekInFlight = true
         seekDebounceTask?.cancel()
+        seekTimeoutTask?.cancel()
         seekPostWatchdogTask?.cancel()
+        pendingLocalSwitchSeek = nil
         seekRequestID &+= 1
         let requestID = seekRequestID
         let shouldResume = isPlaying && !radioPaused
@@ -512,6 +526,20 @@ final class AudioPlayerManager: ObservableObject {
             pendingSeekTime = currentTrack != nil ? clamped : nil
             isSeekInFlight = false
             isSeekingManually = false
+            return
+        }
+
+        // 若当前播放在线流且后台临时本地文件已下载完毕（特别是 FLAC 无损），
+        // 直接无缝切换为本地 file:// URL 的 AVPlayerItem 并精准 seek，100% 必跳且零卡死。
+        if !isPlayingFromCache && !isPlayingFromTempLocalFile,
+           let localURL = currentTempLocalURL,
+           FileManager.default.fileExists(atPath: localURL.path) {
+            switchToLocalTempFileAndSeek(
+                localURL: localURL,
+                targetTime: clamped,
+                shouldResume: shouldResume,
+                requestID: requestID
+            )
             return
         }
 
@@ -531,16 +559,14 @@ final class AudioPlayerManager: ObservableObject {
                 self.performPlayerSeek(
                     to: clamped,
                     requestID: requestID,
-                    shouldResume: shouldResume,
-                    allowRelaxedRetry: true
+                    shouldResume: shouldResume
                 )
             }
         } else {
             performPlayerSeek(
                 to: clamped,
                 requestID: requestID,
-                shouldResume: shouldResume,
-                allowRelaxedRetry: true
+                shouldResume: shouldResume
             )
         }
     }
@@ -549,13 +575,64 @@ final class AudioPlayerManager: ObservableObject {
         seekRequestID &+= 1
         seekDebounceTask?.cancel()
         seekDebounceTask = nil
+        seekTimeoutTask?.cancel()
+        seekTimeoutTask = nil
         seekPostWatchdogTask?.cancel()
         seekPostWatchdogTask = nil
         pendingSeekTime = nil
+        pendingLocalSwitchSeek = nil
         isSeekingManually = false
         isSeekInFlight = false
         lastSeekTargetTime = nil
         lastSeekCompletionDate = nil
+    }
+
+    private func resetTempLocalStreamState(cancelPrefetch: Bool) {
+        if cancelPrefetch {
+            StreamTempCacheManager.shared.cancelActivePrefetch()
+        }
+        currentCandidate = nil
+        currentRemainingCandidates = []
+        currentTempLocalURL = nil
+        isPlayingFromTempLocalFile = false
+        pendingLocalSwitchSeek = nil
+    }
+
+    /// 综合 AVPlayerItem.duration、seekableTimeRanges 与 Track 元数据获取有效时长，
+    /// 绝不因为流媒体 duration 暂时为 indefinite / NaN 而跳过 seek。
+    private func resolveEffectiveDuration() -> TimeInterval {
+        var best: TimeInterval = 0
+        if let item = player.currentItem {
+            let itemSec = item.duration.seconds
+            if itemSec.isFinite && itemSec > 0 {
+                best = max(best, itemSec)
+            }
+            if let lastRange = item.seekableTimeRanges.last?.timeRangeValue {
+                let endSec = CMTimeRangeGetEnd(lastRange).seconds
+                if endSec.isFinite && endSec > 0 {
+                    best = max(best, endSec)
+                }
+            }
+        }
+        if duration.isFinite && duration > 0 {
+            best = max(best, duration)
+        }
+        if let trackDuration = currentTrack?.duration, trackDuration.isFinite && trackDuration > 0 {
+            best = max(best, trackDuration)
+        }
+        if best > 0 && best > duration {
+            duration = best
+        }
+        return best
+    }
+
+    private func syncTimeFromPlayerNow() {
+        let actual = player.currentTime().seconds
+        guard actual.isFinite && actual >= 0 else { return }
+        lastPosition = actual
+        currentTime = actual
+        updateActiveLyricIndex(for: actual)
+        updateNowPlayingInfo()
     }
 
     private var isAirPlayRouteActive: Bool {
@@ -563,6 +640,13 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     private var isCurrentStreamFLAC: Bool {
+        if let candidate = currentCandidate {
+            let ext = candidate.fileExtension.lowercased()
+            let mime = candidate.contentType.lowercased()
+            if ext == "flac" || mime.contains("flac") {
+                return true
+            }
+        }
         if let activeID = activeCandidateID,
            let candidate = availableCandidates.first(where: { $0.id == activeID }) {
             let ext = candidate.fileExtension.lowercased()
@@ -580,101 +664,89 @@ final class AudioPlayerManager: ObservableObject {
             || currentShortQualityLabel.localizedCaseInsensitiveContains("FLAC")
     }
 
-    private func seekTolerance(relaxed: Bool) -> CMTime {
-        if relaxed {
-            return CMTime(seconds: 1.0, preferredTimescale: 600)
+    private func seekToleranceForCurrentItem() -> CMTime {
+        let isLocalFile = isPlayingFromCache || isPlayingFromTempLocalFile
+        if isLocalFile {
+            // 本地 file:// 文件原生随机寻址极快，本机精确到 .zero，AirPlay 给予极小容差保证毫秒切帧
+            return isAirPlayRouteActive ? CMTime(seconds: 0.1, preferredTimescale: 600) : .zero
         }
-        let airPlay = isAirPlayRouteActive
-        let flac = isCurrentStreamFLAC
-        if airPlay && flac {
-            // FLAC 流在 AirPlay 2 路由下若用 .zero 精确帧定位容易长时间解码卡死，使用 0.5s 容差可快速切帧出声
-            return CMTime(seconds: 0.5, preferredTimescale: 600)
-        }
-        if airPlay {
+        if isAirPlayRouteActive {
             return CMTime(seconds: 0.25, preferredTimescale: 600)
         }
-        if flac && !isPlayingFromCache {
-            return CMTime(seconds: 0.2, preferredTimescale: 600)
-        }
-        return .zero
+        return CMTime(seconds: 0.2, preferredTimescale: 600)
     }
 
     private func performPlayerSeek(
         to targetSeconds: TimeInterval,
         requestID: UInt64,
-        shouldResume: Bool,
-        allowRelaxedRetry: Bool
+        shouldResume: Bool
     ) {
-        guard seekRequestID == requestID, let item = player.currentItem else { return }
+        guard seekRequestID == requestID, let item = player.currentItem else {
+            if seekRequestID == requestID {
+                isSeekInFlight = false
+                isSeekingManually = false
+                syncTimeFromPlayerNow()
+            }
+            return
+        }
 
-        // 先取消未完成的旧 seek 与预加载，防止在 AirPlay 缓冲链路中排队阻塞
+        // 先取消旧的未完成 seek 与预加载
         item.cancelPendingSeeks()
         player.cancelPendingPrerolls()
         player.allowsExternalPlayback = false
 
         let target = CMTime(seconds: targetSeconds, preferredTimescale: 600)
-        let tolerance = seekTolerance(relaxed: !allowRelaxedRetry)
+        let tolerance = seekToleranceForCurrentItem()
 
-        // 若 FLAC / AirPlay seek 长时间未回调，自动用宽松容差重试，彻底避免假死
-        seekPostWatchdogTask?.cancel()
-        if allowRelaxedRetry && (isAirPlayRouteActive || isCurrentStreamFLAC) {
-            seekPostWatchdogTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(3200))
-                guard let self,
-                      !Task.isCancelled,
-                      self.seekRequestID == requestID,
-                      self.isSeekInFlight
-                else { return }
-                self.performPlayerSeek(
-                    to: targetSeconds,
-                    requestID: requestID,
-                    shouldResume: shouldResume,
-                    allowRelaxedRetry: false
-                )
-            }
+        // 绝对超时兜底（1.8 秒）：无论任何格式或 AirPlay 路由，超时必解除锁并同步真实播放位置，
+        // 从根源彻底杜绝「滑块停死在目标位置、声音照旧播放」的脱节现象。
+        seekTimeoutTask?.cancel()
+        seekTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1800))
+            guard let self,
+                  !Task.isCancelled,
+                  self.seekRequestID == requestID,
+                  self.isSeekInFlight
+            else { return }
+            self.handleSeekFailureOrNoOp(
+                targetSeconds: targetSeconds,
+                shouldResume: shouldResume,
+                requestID: requestID
+            )
         }
 
         player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] finished in
             Task { @MainActor [weak self] in
                 guard let self, self.seekRequestID == requestID else { return }
-                self.seekPostWatchdogTask?.cancel()
+                self.seekTimeoutTask?.cancel()
 
-                if !finished {
-                    // 若本次 seek 未正常完成且仍是最新的用户目标，尝试宽松容差补救一次
-                    if allowRelaxedRetry, self.player.currentItem != nil {
-                        self.performPlayerSeek(
-                            to: targetSeconds,
-                            requestID: requestID,
-                            shouldResume: shouldResume,
-                            allowRelaxedRetry: false
-                        )
-                        return
-                    }
-                    self.isSeekInFlight = false
-                    self.isSeekingManually = false
-                    self.updateNowPlayingInfo()
+                let actual = self.player.currentTime().seconds
+                let movedNearTarget = finished
+                    && actual.isFinite
+                    && actual >= 0
+                    && abs(actual - targetSeconds) <= 3.5
+
+                guard movedNearTarget else {
+                    // HTTP 流式 seek 未真正跳过去（例如 iOS AVPlayer 对在线 FLAC 的 seek 限制）：
+                    // 绝不伪造成功停死滑块，立即回正真实时间并衔接本地临时文件切换跳转。
+                    self.handleSeekFailureOrNoOp(
+                        targetSeconds: targetSeconds,
+                        shouldResume: shouldResume,
+                        requestID: requestID
+                    )
                     return
                 }
 
-                // 仅在最新一次 seek 彻底完成后再解除锁，防止 AirPlay 1~2 秒缓冲期间滑块弹回原位置
-                self.lastSeekTargetTime = targetSeconds
+                // 实测已真正跳转到目标附近：同步真实位置并解除锁
+                self.lastSeekTargetTime = actual
                 self.lastSeekCompletionDate = Date()
-
-                let settled = self.player.currentTime().seconds
-                let finalTime: TimeInterval
-                if settled.isFinite && settled >= 0 && abs(settled - targetSeconds) <= 2.5 {
-                    finalTime = settled
-                } else {
-                    finalTime = targetSeconds
-                }
-
-                self.lastPosition = finalTime
-                self.currentTime = finalTime
-                self.updateActiveLyricIndex(for: finalTime)
+                self.lastPosition = actual
+                self.currentTime = actual
+                self.updateActiveLyricIndex(for: actual)
+                self.pendingLocalSwitchSeek = nil
                 self.isSeekInFlight = false
                 self.isSeekingManually = false
 
-                // 拖拽后检查播放状态并恢复播放，确保 AirPlay 1~2 秒内出声
                 if shouldResume && !self.radioPaused {
                     if self.player.rate == 0 || self.player.timeControlStatus == .paused {
                         self.player.play()
@@ -688,10 +760,140 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
+    /// 当在线流 seek 超时、失败或底层 player.currentTime() 实际未移动时：
+    /// 1. 立即强制解除 isSeekInFlight / isSeekingManually 锁，把进度条与歌词同步回真实发声位置；
+    /// 2. 若本地临时完整文件已下完，立刻切本地文件精准跳过去；若仍在下载中，登记目标秒数待下完即自动跳转。
+    private func handleSeekFailureOrNoOp(
+        targetSeconds: TimeInterval,
+        shouldResume: Bool,
+        requestID: UInt64
+    ) {
+        guard seekRequestID == requestID else { return }
+        seekTimeoutTask?.cancel()
+        player.currentItem?.cancelPendingSeeks()
+
+        // 在线流未跳成功时，若后台临时文件此刻刚好落盘，立刻无缝切本地文件精准跳转
+        if !isPlayingFromCache && !isPlayingFromTempLocalFile,
+           let localURL = currentTempLocalURL,
+           FileManager.default.fileExists(atPath: localURL.path) {
+            seekRequestID &+= 1
+            let switchReqID = seekRequestID
+            switchToLocalTempFileAndSeek(
+                localURL: localURL,
+                targetTime: targetSeconds,
+                shouldResume: shouldResume,
+                requestID: switchReqID
+            )
+            return
+        }
+
+        // 先强制解除锁并同步真实播放位置，确保 UI 永远与实际声音一致
+        isSeekInFlight = false
+        isSeekingManually = false
+        lastSeekTargetTime = nil
+        lastSeekCompletionDate = nil
+        syncTimeFromPlayerNow()
+
+        if shouldResume && !radioPaused && (player.rate == 0 || player.timeControlStatus == .paused) {
+            player.play()
+        }
+
+        // 若后台临时文件仍在高速下载中（酷我直连通常 1~3 秒下完），登记目标时间，下完立即无缝切本地跳过去
+        if !isPlayingFromCache && !isPlayingFromTempLocalFile, let candidate = currentCandidate {
+            pendingLocalSwitchSeek = (target: targetSeconds, shouldResume: shouldResume)
+            let token = generation
+            startTempPrefetch(for: candidate, generationToken: token)
+        }
+    }
+
+    private func startTempPrefetch(for candidate: AudioStreamCandidate, generationToken: UUID) {
+        StreamTempCacheManager.shared.prefetch(candidate: candidate) { [weak self] localURL in
+            guard let self,
+                  self.generation == generationToken,
+                  self.activeCandidateID == candidate.id,
+                  let localURL,
+                  FileManager.default.fileExists(atPath: localURL.path)
+            else { return }
+
+            self.currentTempLocalURL = localURL
+
+            // 若下载期间用户拖过进度条且流式 seek 未生效，下载完成瞬间立刻无缝切本地文件精准跳过去
+            if !self.isPlayingFromCache && !self.isPlayingFromTempLocalFile,
+               let pending = self.pendingLocalSwitchSeek {
+                self.pendingLocalSwitchSeek = nil
+                self.seekRequestID &+= 1
+                let switchReqID = self.seekRequestID
+                self.switchToLocalTempFileAndSeek(
+                    localURL: localURL,
+                    targetTime: pending.target,
+                    shouldResume: pending.shouldResume,
+                    requestID: switchReqID
+                )
+            }
+        }
+    }
+
+    private func switchToLocalTempFileAndSeek(
+        localURL: URL,
+        targetTime: TimeInterval,
+        shouldResume: Bool,
+        requestID: UInt64
+    ) {
+        guard seekRequestID == requestID else { return }
+
+        seekDebounceTask?.cancel()
+        seekTimeoutTask?.cancel()
+        seekPostWatchdogTask?.cancel()
+        pendingLocalSwitchSeek = nil
+
+        isPlayingFromTempLocalFile = true
+        isSeekingManually = true
+        isSeekInFlight = true
+        lastPosition = targetTime
+        currentTime = targetTime
+        updateActiveLyricIndex(for: targetTime)
+
+        clearItemObservers()
+        LocalAudioProxyServer.shared.cancelAllActiveConnections()
+
+        let localItem = AVPlayerItem(url: localURL)
+        player.allowsExternalPlayback = false
+        player.pause()
+
+        // 兜底超时：防止本地 item 异常未触发 readyToPlay 造成永久锁死
+        seekTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(2500))
+            guard let self,
+                  !Task.isCancelled,
+                  self.seekRequestID == requestID,
+                  self.isSeekInFlight
+            else { return }
+            self.isSeekInFlight = false
+            self.isSeekingManually = false
+            if shouldResume && !self.radioPaused {
+                self.player.play()
+                self.isPlaying = true
+            }
+            self.syncTimeFromPlayerNow()
+        }
+
+        bindItemLifecycle(
+            item: localItem,
+            remainingCandidates: currentRemainingCandidates,
+            seekToAfterReady: targetTime,
+            autoResumeAfterReadySeek: shouldResume,
+            readySeekRequestID: requestID
+        )
+
+        player.replaceCurrentItem(with: localItem)
+        isPlaying = shouldResume && !radioPaused
+        updateNowPlayingInfo()
+    }
+
     private func schedulePostSeekRecoveryCheck(requestID: UInt64) {
         seekPostWatchdogTask?.cancel()
         seekPostWatchdogTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(1600))
+            try? await Task.sleep(for: .milliseconds(1200))
             guard let self,
                   !Task.isCancelled,
                   self.seekRequestID == requestID,
@@ -759,6 +961,7 @@ final class AudioPlayerManager: ObservableObject {
         artworkTask?.cancel()
         clearItemObservers()
         cancelPendingSeekState()
+        resetTempLocalStreamState(cancelPrefetch: true)
         LocalAudioProxyServer.shared.cancelAllActiveConnections()
 
         generation = UUID()
@@ -892,23 +1095,41 @@ final class AudioPlayerManager: ObservableObject {
         }
 
         clearItemObservers()
+        resetTempLocalStreamState(cancelPrefetch: true)
         activeCandidateID = current.id
+        currentCandidate = current
         currentQualityLabel = current.qualityLabel
         currentShortQualityLabel = current.shortQualityLabel
         currentSourceName = current.sourceName
 
         let token = generation
-        let item = await makePlayerItem(for: current)
-        guard !Task.isCancelled else { return }
+        let remaining = Array(candidates.dropFirst())
+        currentRemainingCandidates = remaining
+
+        // 优先命中临时本地缓存（二次播放或单曲循环零延迟，原生支持本地毫秒 seek）
+        let item: AVPlayerItem
+        if let cachedTempURL = StreamTempCacheManager.shared.cachedFileURL(for: current) {
+            currentTempLocalURL = cachedTempURL
+            isPlayingFromTempLocalFile = true
+            item = AVPlayerItem(url: cachedTempURL)
+        } else {
+            item = await makePlayerItem(for: current)
+            guard !Task.isCancelled else { return }
+            guard generation == token else { return }
+            // 起播同时后台全速下载到本地临时文件，解决在线 FLAC seek 硬伤
+            startTempPrefetch(for: current, generationToken: token)
+        }
 
         guard generation == token else { return }
-        let remaining = Array(candidates.dropFirst())
         bindItemLifecycle(
             item: item,
             remainingCandidates: remaining,
-            seekToAfterReady: seekToAfterReady
+            seekToAfterReady: seekToAfterReady,
+            autoResumeAfterReadySeek: autoPlay && !radioPaused,
+            readySeekRequestID: nil
         )
 
+        player.allowsExternalPlayback = false
         player.replaceCurrentItem(with: item)
         if autoPlay && !radioPaused {
             player.play()
@@ -923,13 +1144,18 @@ final class AudioPlayerManager: ObservableObject {
     private func bindItemLifecycle(
         item: AVPlayerItem,
         remainingCandidates: [AudioStreamCandidate],
-        seekToAfterReady: TimeInterval?
+        seekToAfterReady: TimeInterval?,
+        autoResumeAfterReadySeek: Bool = true,
+        readySeekRequestID: UInt64? = nil
     ) {
-        statusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
+        statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] observedItem, _ in
             Task { @MainActor [weak self] in
                 guard let self, self.player.currentItem === observedItem else { return }
                 switch observedItem.status {
                 case .readyToPlay:
+                    let itemID = ObjectIdentifier(observedItem)
+                    guard self.readyItemIdentifier != itemID else { return }
+                    self.readyItemIdentifier = itemID
                     self.isLoading = false
                     self.errorMessage = nil
                     let itemSeconds = observedItem.duration.seconds
@@ -938,11 +1164,27 @@ final class AudioPlayerManager: ObservableObject {
                     }
                     let targetSeek = self.pendingSeekTime ?? seekToAfterReady
                     self.pendingSeekTime = nil
-                    if let targetTime = targetSeek, targetTime > 0 {
-                        self.seek(to: targetTime)
+                    if let targetTime = targetSeek, targetTime >= 0 {
+                        if let reqID = readySeekRequestID {
+                            self.performPlayerSeek(
+                                to: targetTime,
+                                requestID: reqID,
+                                shouldResume: autoResumeAfterReadySeek
+                            )
+                        } else if targetTime > 0 {
+                            self.seek(to: targetTime)
+                        } else if autoResumeAfterReadySeek && !self.radioPaused {
+                            self.player.play()
+                            self.isPlaying = true
+                        }
                     }
                     self.updateNowPlayingInfo()
                 case .failed:
+                    if let reqID = readySeekRequestID, self.seekRequestID == reqID {
+                        self.seekTimeoutTask?.cancel()
+                        self.isSeekInFlight = false
+                        self.isSeekingManually = false
+                    }
                     let detailedReason = Self.formatDetailedError(error: observedItem.error, item: observedItem)
                     if !remainingCandidates.isEmpty {
                         await self.playCandidates(
@@ -1008,6 +1250,7 @@ final class AudioPlayerManager: ObservableObject {
     private func clearItemObservers() {
         statusObservation?.invalidate()
         statusObservation = nil
+        readyItemIdentifier = nil
         if let observer = itemEndObserver {
             NotificationCenter.default.removeObserver(observer)
             itemEndObserver = nil
@@ -1086,14 +1329,14 @@ final class AudioPlayerManager: ObservableObject {
                 let seconds = time.seconds
                 guard seconds.isFinite, seconds >= 0 else { return }
 
-                // AirPlay 2 完成 seek 后的短缓冲窗口内，屏蔽尚未刷新到新偏移的陈旧回调，避免滑块与歌词弹回
+                // AirPlay 2 确认跳转成功后的极短缓冲窗口（0.6s）内，屏蔽单帧抖动；超时立刻交还周期同步
                 if let target = self.lastSeekTargetTime,
                    let completedAt = self.lastSeekCompletionDate {
                     let elapsedSinceSeek = Date().timeIntervalSince(completedAt)
-                    if elapsedSinceSeek < 1.5 && abs(seconds - target) > 2.5 {
+                    if elapsedSinceSeek < 0.6 && abs(seconds - target) > 2.5 {
                         return
                     }
-                    if elapsedSinceSeek >= 1.5 || abs(seconds - target) <= 2.5 {
+                    if elapsedSinceSeek >= 0.6 || abs(seconds - target) <= 2.5 {
                         self.lastSeekTargetTime = nil
                         self.lastSeekCompletionDate = nil
                     }
@@ -1102,9 +1345,9 @@ final class AudioPlayerManager: ObservableObject {
                 self.recordProgress(seconds)
                 self.currentTime = seconds
                 self.updateActiveLyricIndex(for: seconds)
-                if let itemDuration = self.player.currentItem?.duration.seconds,
-                   itemDuration.isFinite, itemDuration > 0 {
-                    self.duration = itemDuration
+                let resolvedDuration = self.resolveEffectiveDuration()
+                if resolvedDuration > 0 && resolvedDuration != self.duration {
+                    self.duration = resolvedDuration
                 }
             }
         }
@@ -1307,7 +1550,7 @@ final class AudioPlayerManager: ObservableObject {
             if playerSec.isFinite && playerSec >= 0 {
                 if let target = lastSeekTargetTime,
                    let completedAt = lastSeekCompletionDate,
-                   Date().timeIntervalSince(completedAt) < 1.5,
+                   Date().timeIntervalSince(completedAt) < 0.6,
                    abs(playerSec - target) > 2.5 {
                     return currentTime
                 }
