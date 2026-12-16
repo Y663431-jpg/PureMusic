@@ -1,3 +1,4 @@
+import UIKit
 import AVKit
 import MediaPlayer
 import SwiftUI
@@ -437,6 +438,163 @@ private struct RoutePicker: UIViewRepresentable {
     func updateUIView(_ view: AVRoutePickerView, context: Context) {}
 }
 
+private struct SingingLine: View {
+    @EnvironmentObject private var player: AudioPlayerManager
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let line: LyricLine
+    let active: Bool
+    let size: CGFloat
+    let end: TimeInterval
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !active || !player.isPlaying)) { _ in
+            VocalText(line: line, size: size, cues: player.vocalCues[line.id] ?? [],
+                      end: end, position: active ? player.lyricClock : nil, stepped: reduceMotion)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(line.text)
+    }
+}
+
+private struct VocalText: UIViewRepresentable {
+    let line: LyricLine
+    let size: CGFloat
+    let cues: [VocalCue]
+    let end: TimeInterval
+    let position: TimeInterval?
+    let stepped: Bool
+
+    func makeUIView(context: Context) -> VocalCanvas { VocalCanvas() }
+
+    func updateUIView(_ view: VocalCanvas, context: Context) {
+        view.configure(self)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: VocalCanvas, context: Context) -> CGSize? {
+        guard let width = proposal.width, width > 0 else { return nil }
+        uiView.configure(self)
+        return CGSize(width: width, height: uiView.measure(width))
+    }
+}
+
+// TextKit lays out both layers once, so soft wraps, ligatures and UTF-16
+// ranges stay identical as the highlight moves from one row to the next.
+private final class VocalCanvas: UIView {
+    private let storage = NSTextStorage()
+    private let layout = NSLayoutManager()
+    private let container = NSTextContainer(size: .zero)
+    private var identity: UUID?
+    private var fontSize: CGFloat = 0
+    private var endTime: TimeInterval = 0
+    private var position: TimeInterval?
+    private var stepped = false
+    private var spans: [(NSRange, VocalCue)] = []
+    private var regions: [(CGRect, VocalCue)] = []
+    private var measuredWidth: CGFloat = -1
+
+    init() {
+        super.init(frame: .zero)
+        isOpaque = false
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        contentMode = .redraw
+        container.lineFragmentPadding = 0
+        storage.addLayoutManager(layout)
+        layout.addTextContainer(container)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ model: VocalText) {
+        if identity != model.line.id || fontSize != model.size || endTime != model.end {
+            identity = model.line.id
+            fontSize = model.size
+            endTime = model.end
+            measuredWidth = -1
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = 4
+            storage.setAttributedString(NSAttributedString(string: model.line.text, attributes: [
+                .font: UIFont.systemFont(ofSize: model.size, weight: .bold),
+                .foregroundColor: UIColor.white,
+                .paragraphStyle: paragraph
+            ]))
+            var cues = model.cues
+            if cues.isEmpty {
+                let characters = Array(model.line.text)
+                let count = Double(max(1, characters.count))
+                let limit = min(9.0, max(2.4, count * 0.42))
+                let duration = min(limit, max(0.1, model.end - model.line.time)) / count
+                cues = characters.enumerated().map { index, character in
+                    VocalCue(start: model.line.time + Double(index) * duration,
+                             duration: duration, text: String(character))
+                }
+            }
+            var offset = 0
+            spans = cues.map { cue in
+                let length = cue.text.utf16.count
+                defer { offset += length }
+                return (NSRange(location: offset, length: length), cue)
+            }
+            invalidateIntrinsicContentSize()
+            setNeedsDisplay()
+        }
+        if position != model.position || stepped != model.stepped {
+            position = model.position
+            stepped = model.stepped
+            setNeedsDisplay()
+        }
+    }
+
+    @discardableResult
+    func measure(_ width: CGFloat) -> CGFloat {
+        if measuredWidth != width {
+            measuredWidth = width
+            container.size = CGSize(width: width, height: .greatestFiniteMagnitude)
+            layout.ensureLayout(for: container)
+            regions.removeAll(keepingCapacity: true)
+            for (range, cue) in spans where NSMaxRange(range) <= storage.length {
+                let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+                var index = glyphs.location
+                while index < NSMaxRange(glyphs) {
+                    var row = NSRange()
+                    _ = layout.lineFragmentRect(forGlyphAt: index, effectiveRange: &row)
+                    let part = NSIntersectionRange(row, glyphs)
+                    guard part.length > 0 else { break }
+                    let rect = layout.boundingRect(forGlyphRange: part, in: container)
+                    let unit = cue.duration / Double(glyphs.length)
+                    let start = cue.start + Double(index - glyphs.location) * unit
+                    regions.append((rect, VocalCue(start: start, duration: unit * Double(part.length), text: "")))
+                    index = NSMaxRange(part)
+                }
+            }
+        }
+        return ceil(layout.usedRect(for: container).height) + 2
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard bounds.width > 0, let context = UIGraphicsGetCurrentContext() else { return }
+        measure(bounds.width)
+        let all = layout.glyphRange(for: container)
+        guard let position else {
+            layout.drawGlyphs(forGlyphRange: all, at: .zero)
+            return
+        }
+        context.saveGState()
+        context.setAlpha(0.44)
+        layout.drawGlyphs(forGlyphRange: all, at: .zero)
+        context.restoreGState()
+        context.saveGState()
+        context.beginPath()
+        for (box, cue) in regions where position >= cue.start {
+            let fraction = stepped ? 1.0 : min(1.0, (position - cue.start) / cue.duration)
+            context.addRect(CGRect(x: box.minX, y: box.minY, width: box.width * CGFloat(fraction), height: box.height))
+        }
+        context.clip()
+        layout.drawGlyphs(forGlyphRange: all, at: .zero)
+        context.restoreGState()
+    }
+}
+
 private struct SyncedLyrics: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -503,13 +661,14 @@ private struct SyncedLyrics: View {
             player.seek(to: line.time)
             browsing = false
         } label: {
-            Text(line.text)
-                .font(.system(size: min(34, max(23, width * 0.09)), weight: .bold))
-                .multilineTextAlignment(.leading).lineSpacing(4)
+            SingingLine(line: line, active: distance == 0,
+                        size: min(34, max(23, width * 0.09)),
+                        end: index + 1 < player.lyrics.count ? player.lyrics[index + 1].time :
+                            (player.duration > line.time ? player.duration : line.time + 5))
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 13)
-                .foregroundStyle(.white.opacity(distance == 0 ? 1 : browsing ? 0.74 : 0.42))
+                .opacity(distance == 0 ? 1 : browsing ? 0.74 : 0.42)
                 .blur(radius: browsing || reduceMotion || distance < 2 ? 0 : 1.1)
                 .scaleEffect(distance == 0 || reduceMotion ? 1 : 0.95, anchor: .leading)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: distance)
