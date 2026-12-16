@@ -28,6 +28,14 @@ final class AudioPlayerManager: ObservableObject {
     @Published private(set) var duration: TimeInterval = 0
     @Published var playbackMode: PlaybackMode = .listLoop
 
+    private(set) var vocalCues: [UUID: [VocalCue]] = [:]
+
+    // Read AVPlayer only while drawing the active lyric, without publishing frame updates.
+    var lyricClock: TimeInterval {
+        let position = player.currentTime().seconds
+        return isSeekingManually || !position.isFinite ? currentTime : max(0, position)
+    }
+
     @Published private(set) var lyrics: [LyricLine] = []
     @Published private(set) var plainLyrics: String?
     @Published private(set) var lyricsSourceLabel: String?
@@ -374,6 +382,7 @@ final class AudioPlayerManager: ObservableObject {
         isLoading = false
         currentTime = 0
         duration = 0
+        vocalCues.removeAll()
         lyrics = []
         plainLyrics = nil
         lyricsSourceLabel = nil
@@ -537,6 +546,7 @@ final class AudioPlayerManager: ObservableObject {
         isPlayingFromCache = false
         currentTime = 0
         duration = track.duration
+        vocalCues.removeAll()
         lyrics = []
         plainLyrics = nil
         lyricsSourceLabel = nil
@@ -850,6 +860,7 @@ final class AudioPlayerManager: ObservableObject {
         lyricsTask = Task { [weak self] in
             let result = await LyricsService.shared.fetchLyrics(for: track)
             guard !Task.isCancelled else { return }
+            self?.vocalCues = result.timings
             self?.lyrics = result.syncedLines
             self?.plainLyrics = result.plainLyrics
             self?.lyricsSourceLabel = result.sourceLabel
@@ -865,7 +876,7 @@ final class AudioPlayerManager: ObservableObject {
         }
         var active = 0
         for (index, line) in lyrics.enumerated() {
-            if line.time <= time + 0.15 {
+            if line.time <= time + 0.10 {
                 active = index
             } else {
                 break

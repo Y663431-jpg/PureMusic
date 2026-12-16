@@ -4,6 +4,45 @@ struct LyricsFetchResult: Sendable {
     let syncedLines: [LyricLine]
     let plainLyrics: String?
     let sourceLabel: String?
+    var timings: [UUID: [VocalCue]] = [:]
+}
+
+struct VocalCue: Sendable {
+    let start: TimeInterval
+    let duration: TimeInterval
+    let text: String
+}
+
+enum VocalParser {
+    static func parse(_ raw: String, relative: Bool) -> LyricsFetchResult? {
+        guard let header = try? NSRegularExpression(pattern: #"^\[(\d+),(\d+)\]"#),
+              let token = try? NSRegularExpression(pattern: #"\((\d+),(\d+)(?:,\d+)?\)(.*?)(?=\(\d+,\d+(?:,\d+)?\)|$)"#)
+        else { return nil }
+        var lines: [LyricLine] = []
+        var timings: [UUID: [VocalCue]] = [:]
+        for row in raw.components(separatedBy: .newlines) {
+            let text = row as NSString
+            let range = NSRange(location: 0, length: text.length)
+            guard let match = header.firstMatch(in: row, range: range),
+                  let base = Double(text.substring(with: match.range(at: 1))) else { continue }
+            var cues: [VocalCue] = []
+            for part in token.matches(in: row, range: range) {
+                let word = text.substring(with: part.range(at: 3))
+                guard !word.isEmpty,
+                      let ms = Double(text.substring(with: part.range(at: 1))),
+                      let length = Double(text.substring(with: part.range(at: 2))) else { continue }
+                let start = (relative ? base + ms : ms) / 1000
+                cues.append(VocalCue(start: start, duration: max(0.01, length / 1000), text: word))
+            }
+            guard !cues.isEmpty else { continue }
+            let line = LyricLine(time: base / 1000, text: cues.map(\.text).joined())
+            lines.append(line)
+            timings[line.id] = cues
+        }
+        guard !lines.isEmpty else { return nil }
+        return LyricsFetchResult(syncedLines: lines.sorted { $0.time < $1.time }, plainLyrics: nil,
+                                 sourceLabel: "网易云逐字歌词", timings: timings)
+    }
 }
 
 actor LyricsService {
@@ -19,25 +58,52 @@ actor LyricsService {
         self.session = URLSession(configuration: config)
     }
 
+    private func timedLyrics(_ id: String) async -> LyricsFetchResult? {
+        guard id.allSatisfy(\.isNumber),
+              let url = URL(string: "https://music.163.com/api/song/lyric/v1?id=\(id)&lv=-1&kv=-1&tv=-1&yv=-1&ytv=-1&yrv=-1")
+        else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 5)
+        request.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
+        request.setValue(DomesticMusicAggregatorSource.browserUserAgent, forHTTPHeaderField: "User-Agent")
+        guard let (data, _) = try? await session.data(for: request),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        func lyric(_ key: String) -> String? {
+            (json[key] as? [String: Any])?["lyric"] as? String
+        }
+        for key in ["yrc", "klyric"] {
+            if let raw = lyric(key), let parsed = VocalParser.parse(raw, relative: key == "klyric") {
+                return parsed
+            }
+        }
+        guard let raw = lyric("lrc") else { return nil }
+        let lines = LRCParser.parse(raw)
+        guard !lines.isEmpty else { return nil }
+        return LyricsFetchResult(syncedLines: lines, plainLyrics: nil, sourceLabel: "网易云同步歌词")
+    }
+
     func fetchLyrics(for track: Track) async -> LyricsFetchResult {
         if let cached = cache[track.id] {
             return cached
         }
 
-        // 1. 优先拉取网易云官方同步歌词（毫秒级精确时间轴，国内直连最稳）
+        var id: String?
         if track.sourceID == "netease" {
-            let wyLines = await aggregator.fetchNeteaseLyrics(songId: track.songId)
-            if !wyLines.isEmpty {
-                let res = LyricsFetchResult(syncedLines: wyLines, plainLyrics: nil, sourceLabel: "网易云同步歌词")
-                cache[track.id] = res
-                return res
+            id = track.songId
+        } else if let match = await aggregator.findMatchingNeteaseTrack(title: track.title, artist: track.artist),
+                  match.artist.localizedCaseInsensitiveContains(track.leadArtist),
+                  track.duration == 0 || match.duration == 0 || abs(match.duration - track.duration) < 6 {
+            id = match.songId
+        }
+        if let id {
+            if let result = await timedLyrics(id) {
+                cache[track.id] = result
+                return result
             }
-        } else if let matchedWY = await aggregator.findMatchingNeteaseTrack(title: track.title, artist: track.artist) {
-            let wyLines = await aggregator.fetchNeteaseLyrics(songId: matchedWY.songId)
-            if !wyLines.isEmpty {
-                let res = LyricsFetchResult(syncedLines: wyLines, plainLyrics: nil, sourceLabel: "网易云同步歌词")
-                cache[track.id] = res
-                return res
+            let lines = await aggregator.fetchNeteaseLyrics(songId: id)
+            if !lines.isEmpty {
+                let result = LyricsFetchResult(syncedLines: lines, plainLyrics: nil, sourceLabel: "网易云同步歌词")
+                cache[track.id] = result
+                return result
             }
         }
 
