@@ -27,6 +27,7 @@ targets:
       base:
         PRODUCT_NAME: PureMusic
         PRODUCT_BUNDLE_IDENTIFIER: com.personal.puremusic
+        INFOPLIST_KEY_CFBundleDisplayName: Sonir
         MARKETING_VERSION: "3.0.0"
         CURRENT_PROJECT_VERSION: "5"
         GENERATE_INFOPLIST_FILE: NO
