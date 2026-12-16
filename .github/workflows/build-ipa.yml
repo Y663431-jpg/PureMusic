@@ -6,11 +6,16 @@ on:
       - main
       - master
   workflow_dispatch:
+    inputs:
+      alternate_runner:
+        description: Use macOS 15 when the default runner pool is busy
+        type: boolean
+        default: false
 
 jobs:
   build-ipa:
     name: Build PureMusic Unsigned IPA
-    runs-on: macos-latest
+    runs-on: ${{ inputs.alternate_runner && 'macos-15' || 'macos-latest' }}
 
     steps:
       - name: Checkout repository
