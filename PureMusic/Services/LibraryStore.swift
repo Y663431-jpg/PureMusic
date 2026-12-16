@@ -63,8 +63,10 @@ final class LibraryStore: ObservableObject {
 
     func toggleFavorite(_ track: Track) {
         if let idx = favorites.firstIndex(where: { $0.id == track.id }) {
+            UserPreferenceEngine.shared.score(track, -5)
             favorites.remove(at: idx)
         } else {
+            UserPreferenceEngine.shared.score(track, 5)
             favorites.insert(track, at: 0)
         }
         HapticManager.shared.impact(.light)
@@ -144,10 +146,11 @@ final class LibraryStore: ObservableObject {
 
     func makeBackupDocument() throws -> LibraryBackupDocument {
         let payload = LibraryBackupPayload(
-            version: 1,
+            version: 2,
             exportedAt: Date(),
             favorites: favorites,
-            playlists: playlists
+            playlists: playlists,
+            preferences: UserPreferenceEngine.shared.profile
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -167,6 +170,10 @@ final class LibraryStore: ObservableObject {
         decoder.dateDecodingStrategy = .iso8601
         let payload = try decoder.decode(LibraryBackupPayload.self, from: data)
 
+        let engine = UserPreferenceEngine.shared
+        let previous = Set(favorites.map(\.id))
+        engine.restore(payload.preferences, replacing: replaceExisting,
+                       newFavorites: payload.favorites.filter { replaceExisting || !previous.contains($0.id) })
         if replaceExisting {
             favorites = payload.favorites
             playlists = payload.playlists

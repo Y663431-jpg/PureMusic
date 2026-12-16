@@ -168,6 +168,7 @@ final class AudioCacheManager: ObservableObject {
                 )
                 var savedTrack = track
                 savedTrack.qualityLabel = "\(candidate.qualityLabel) · 离线"
+                UserPreferenceEngine.shared.score(track, 4)
                 cachedIndex[track.id] = savedTrack
                 persistCacheIndex()
                 rebuildCachedTrackList()
