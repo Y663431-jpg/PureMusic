@@ -84,7 +84,6 @@ struct FullPlayerView: View {
                 .clipped().ignoresSafeArea()
             }
         }
-        .preferredColorScheme(.dark)
         .onChange(of: player.currentTrack?.id) { _, _ in
             player.cancelManualSeek()
         }
@@ -96,7 +95,6 @@ struct FullPlayerView: View {
         .onDisappear {
             player.cancelManualSeek()
         }
-        .toolbarColorScheme(.dark, for: .navigationBar)
         .sheet(isPresented: $showQueueSheet) {
             PlaybackQueueSheet()
                 .presentationDetents([.medium, .large])
@@ -425,27 +423,21 @@ private struct RoutePicker: UIViewRepresentable {
         picker.tintColor = .white.withAlphaComponent(0.85)
         picker.activeTintColor = .systemBlue
         picker.prioritizesVideoDevices = false
-        picker.overrideUserInterfaceStyle = .dark
         picker.delegate = context.coordinator
         return picker
     }
 
-    func updateUIView(_ view: AVRoutePickerView, context: Context) {
-        view.overrideUserInterfaceStyle = .dark
-        view.window?.overrideUserInterfaceStyle = .dark
-    }
+    func updateUIView(_ view: AVRoutePickerView, context: Context) {}
 
     final class Coordinator: NSObject, AVRoutePickerViewDelegate {
         func routePickerViewWillBeginPresentingRoutes(_ routePickerView: AVRoutePickerView) {
             Task { @MainActor in
-                PureMusicAppDelegate.enforceDarkModeOnAllWindows()
                 AudioPlayerManager.shared.refreshNowPlayingInfo()
             }
         }
 
         func routePickerViewDidEndPresentingRoutes(_ routePickerView: AVRoutePickerView) {
             Task { @MainActor in
-                PureMusicAppDelegate.enforceDarkModeOnAllWindows()
                 AudioPlayerManager.shared.refreshNowPlayingInfo()
             }
         }
@@ -810,13 +802,14 @@ private struct SyncedLyrics: View {
 
 private struct QualitySelectorSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var sourceManager: AudioSourceManager
 
     var body: some View {
         NavigationStack {
             ZStack {
-                Color.black.ignoresSafeArea()
+                AppTheme.canvasBackground(for: colorScheme).ignoresSafeArea()
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
@@ -824,7 +817,7 @@ private struct QualitySelectorSheet: View {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("首选音质偏好")
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.70))
+                                .foregroundStyle(.secondary)
 
                             Picker("首选音质", selection: $sourceManager.preferredQuality) {
                                 ForEach(PreferredAudioQuality.allCases) { quality in
@@ -846,11 +839,11 @@ private struct QualitySelectorSheet: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("当前播放：\(player.currentQualityLabel)")
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(.primary)
                                 let srcDesc = player.currentSourceName.isEmpty ? "多平台聚合直连" : "当前线路：\(player.currentSourceName)"
                                 Text("\(srcDesc) · 免代理直连，自动故障转移")
                                     .font(.caption2)
-                                    .foregroundStyle(.white.opacity(0.65))
+                                    .foregroundStyle(.secondary)
                             }
                             Spacer()
                         }
@@ -860,17 +853,17 @@ private struct QualitySelectorSheet: View {
                         if player.isPlayingFromCache {
                             Text("当前正在播放本地离线缓存文件（Documents/AudioCache），无网络亦可随时畅听。")
                                 .font(.caption)
-                                .foregroundStyle(.white.opacity(0.68))
+                                .foregroundStyle(.secondary)
                                 .padding(.horizontal, 4)
                         } else if player.availableCandidates.isEmpty {
                             Text("当前暂无可切换的其他音质轨道。")
                                 .font(.caption)
-                                .foregroundStyle(.white.opacity(0.65))
+                                .foregroundStyle(.secondary)
                                 .padding(.horizontal, 4)
                         } else {
                             Text("当前曲目实测可用音质轨（点击即时切换）")
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.65))
+                                .foregroundStyle(.secondary)
                                 .padding(.horizontal, 4)
 
                             ForEach(player.availableCandidates) { candidate in
@@ -883,11 +876,11 @@ private struct QualitySelectorSheet: View {
                                         VStack(alignment: .leading, spacing: 3) {
                                             Text("\(candidate.qualityLabel)  ·  \(candidate.sourceName)")
                                                 .font(.subheadline.weight(.semibold))
-                                                .foregroundStyle(.white)
+                                                .foregroundStyle(.primary)
                                             let detail = "\(candidate.fileExtension.uppercased()) · \(candidate.bitrate) kbps · \(candidate.contentType)"
                                             Text(detail)
                                                 .font(.caption2.monospacedDigit())
-                                                .foregroundStyle(.white.opacity(0.60))
+                                                .foregroundStyle(.secondary)
                                         }
                                         Spacer()
                                         if isSelected {
@@ -910,11 +903,9 @@ private struct QualitySelectorSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
-                        .foregroundStyle(.white)
                 }
             }
         }
-        .toolbarColorScheme(.dark, for: .navigationBar)
     }
 }
 
@@ -922,12 +913,13 @@ private struct QualitySelectorSheet: View {
 
 private struct PlaybackQueueSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var player: AudioPlayerManager
 
     var body: some View {
         NavigationStack {
             ZStack {
-                Color.black.ignoresSafeArea()
+                AppTheme.canvasBackground(for: colorScheme).ignoresSafeArea()
 
                 if player.queue.isEmpty {
                     ContentUnavailableView("播放队列为空", systemImage: "music.note.list")
@@ -944,7 +936,7 @@ private struct PlaybackQueueSheet: View {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(track.title)
                                             .font(.subheadline.weight(isCurrent ? .bold : .regular))
-                                            .foregroundStyle(isCurrent ? Color.accentColor : .white)
+                                            .foregroundStyle(isCurrent ? Color.accentColor : .primary)
                                             .lineLimit(1)
                                         Text(track.artist)
                                             .font(.caption)
@@ -958,7 +950,7 @@ private struct PlaybackQueueSheet: View {
                                     }
                                 }
                             }
-                            .listRowBackground(Color.white.opacity(0.05))
+                            .listRowBackground(colorScheme == .dark ? Color.white.opacity(0.05) : Color(.secondarySystemGroupedBackground))
                         }
                         .onDelete { offsets in
                             player.removeFromQueue(at: offsets)
@@ -983,6 +975,5 @@ private struct PlaybackQueueSheet: View {
                 }
             }
         }
-        .toolbarColorScheme(.dark, for: .navigationBar)
     }
 }

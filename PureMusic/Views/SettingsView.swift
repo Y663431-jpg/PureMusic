@@ -12,8 +12,6 @@ struct SettingsView: View {
     @EnvironmentObject private var cacheManager: AudioCacheManager
     @EnvironmentObject private var haptics: HapticManager
 
-    @AppStorage("puremusic.appearanceMode") private var appearanceRaw: String = AppAppearanceMode.oledBlack.rawValue
-
     @State private var showExporter = false
     @State private var showImporter = false
     @State private var exportDocument: LibraryBackupDocument?
@@ -228,16 +226,13 @@ struct SettingsView: View {
             sectionHeader("外观与交互", icon: "sparkles")
 
             VStack(spacing: 14) {
-                VStack(alignment: .leading, spacing: 8) {
+                HStack {
                     Text("界面外观")
                         .font(.subheadline.weight(.medium))
-
-                    Picker("界面外观", selection: $appearanceRaw) {
-                        ForEach(AppAppearanceMode.allCases) { mode in
-                            Text(mode.title).tag(mode.rawValue)
-                        }
-                    }
-                    .pickerStyle(.segmented)
+                    Spacer()
+                    Text("跟随系统")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
 
                 Divider()

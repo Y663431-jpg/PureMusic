@@ -1617,12 +1617,29 @@ final class AudioPlayerManager: ObservableObject {
            let image = cachedArtworkImage,
            image.size.width > 0,
            image.size.height > 0 {
-            let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            let normalized = Self.normalizeNowPlayingArtwork(image)
+            let artwork = MPMediaItemArtwork(boundsSize: normalized.size) { _ in normalized }
             info[MPMediaItemPropertyArtwork] = artwork
         }
 
         center.nowPlayingInfo = info
         center.playbackState = isPlaying ? .playing : .paused
+    }
+
+    private static func normalizeNowPlayingArtwork(_ image: UIImage) -> UIImage {
+        let maxSide: CGFloat = 600
+        let width = image.size.width
+        let height = image.size.height
+        guard width > 0, height > 0 else { return image }
+        let scale = min(1.0, maxSide / max(width, height))
+        let targetSize = CGSize(width: max(1, floor(width * scale)), height: max(1, floor(height * scale)))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        return renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
     }
 
     private func fetchArtworkForNowPlaying(track: Track) {

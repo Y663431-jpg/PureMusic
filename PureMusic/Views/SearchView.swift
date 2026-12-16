@@ -30,6 +30,7 @@ struct HomeView: View {
     @State private var refreshID = 0
     @State private var loadedID: Int?
     @ObservedObject private var engine = UserPreferenceEngine.shared
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var featured: [Track] {
@@ -47,7 +48,7 @@ struct HomeView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .background(Color.black.ignoresSafeArea())
+            .background(AppTheme.canvasBackground(for: colorScheme).ignoresSafeArea())
             .navigationTitle(searching ? "" : "主页")
             .navigationBarTitleDisplayMode(.large)
             .toolbar(searching ? .hidden : .visible, for: .navigationBar)
@@ -61,7 +62,6 @@ struct HomeView: View {
             .onChange(of: keyword) { _, _ in performSearch(reset: true, delayed: true) }
             .onChange(of: searchChannel) { _, _ in performSearch(reset: true) }
         }
-        .environment(\.colorScheme, .dark)
     }
 
     private var searchBar: some View {
