@@ -237,7 +237,7 @@ struct HomeView: View {
     private func playResult(_ track: Track) {
         library.recordSearchKeyword(keyword)
         isInputFocused = false
-        playResult(track)
+        player.playSearchResult(track, in: results)
     }
 
     private var resultsSection: some View {

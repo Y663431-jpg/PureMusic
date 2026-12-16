@@ -10,9 +10,6 @@ struct FullPlayerView: View {
     @EnvironmentObject private var cacheManager: AudioCacheManager
 
     @State private var displayTab: PlayerDisplayTab = .artwork
-    @State private var isDraggingSlider = false
-    @State private var hasDragUpdate = false
-    @State private var dragSliderTime: TimeInterval = 0
     @State private var showQueueSheet = false
     @State private var showAddToPlaylist = false
     @State private var showQualitySheet = false
@@ -89,25 +86,15 @@ struct FullPlayerView: View {
         }
         .preferredColorScheme(.dark)
         .onChange(of: player.currentTrack?.id) { _, _ in
-            if isDraggingSlider {
-                isDraggingSlider = false
-                hasDragUpdate = false
-                player.cancelManualSeek()
-            }
+            player.cancelManualSeek()
         }
         .onChange(of: scenePhase) { _, newPhase in
-            if newPhase != .active && isDraggingSlider {
-                isDraggingSlider = false
-                hasDragUpdate = false
+            if newPhase != .active {
                 player.cancelManualSeek()
             }
         }
         .onDisappear {
-            if isDraggingSlider {
-                isDraggingSlider = false
-                hasDragUpdate = false
-                player.cancelManualSeek()
-            }
+            player.cancelManualSeek()
         }
         .toolbarColorScheme(.dark, for: .navigationBar)
         .sheet(isPresented: $showQueueSheet) {
@@ -308,45 +295,20 @@ struct FullPlayerView: View {
 
     private var progressBarSection: some View {
         let maxDuration = max(player.duration, player.currentTrack?.duration ?? 0, 1)
-        let displayedTime = isDraggingSlider ? dragSliderTime : player.currentTime
-
-        return VStack(spacing: 6) {
-            Slider(
-                value: Binding(
-                    get: { min(max(0, displayedTime), maxDuration) },
-                    set: { newValue in
-                        let clamped = min(max(0, newValue), maxDuration)
-                        dragSliderTime = clamped
-                        hasDragUpdate = true
-                    }
-                ),
-                in: 0...maxDuration,
-                onEditingChanged: { editing in
-                    if editing {
-                        if !isDraggingSlider && !hasDragUpdate {
-                            dragSliderTime = player.currentTime
-                        }
-                        isDraggingSlider = true
-                        player.beginManualSeek()
-                    } else {
-                        let targetTime = dragSliderTime
-                        isDraggingSlider = false
-                        hasDragUpdate = false
-                        player.seek(to: targetTime)
-                    }
-                }
-            )
-            .tint(.white)
-
-            HStack {
-                Text(Track.formatTime(displayedTime))
-                Spacer()
-                Text("−" + Track.formatTime(max(0, maxDuration - displayedTime)))
+        return PlaybackScrubber(
+            currentTime: player.currentTime,
+            duration: maxDuration,
+            trackID: player.currentTrack?.id,
+            onBeginDrag: {
+                player.beginManualSeek()
+            },
+            onCancelDrag: {
+                player.cancelManualSeek()
+            },
+            onCommitSeek: { targetTime in
+                player.seek(to: targetTime)
             }
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.white.opacity(0.75))
-            .padding(.horizontal, 2)
-        }
+        )
     }
 
     private func errorBanner(_ message: String) -> some View {
@@ -463,6 +425,123 @@ private struct RoutePicker: UIViewRepresentable {
     }
 
     func updateUIView(_ view: AVRoutePickerView, context: Context) {}
+}
+
+/// Apple Music 风格液态轨道进度条（专为 iOS 26 打造，绕开 SwiftUI Slider 在动态 Binding 下丢失 onEditingChanged(false) 的问题）。
+/// 使用 DragGesture(minimumDistance: 0) + @GestureState 双保险：
+/// 无论点击跳转、左右拖动、手指滑出边界松手或系统手势打断，均 100% 必然提交 seek 或释放拖拽锁。
+private struct PlaybackScrubber: View {
+    let currentTime: TimeInterval
+    let duration: TimeInterval
+    let trackID: String?
+    let onBeginDrag: () -> Void
+    let onCancelDrag: () -> Void
+    let onCommitSeek: (TimeInterval) -> Void
+
+    @State private var isDragging = false
+    @State private var dragTime: TimeInterval = 0
+    @State private var hasCommittedCurrentGesture = false
+    @GestureState private var gestureActive = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var safeDuration: TimeInterval { max(duration, 1) }
+
+    private var displayedTime: TimeInterval {
+        let raw = isDragging ? dragTime : currentTime
+        return min(max(0, raw), safeDuration)
+    }
+
+    private var progressRatio: CGFloat {
+        CGFloat(min(1, max(0, displayedTime / safeDuration)))
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            GeometryReader { geo in
+                let width = max(1, geo.size.width)
+                let trackHeight: CGFloat = isDragging ? 12 : 7
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(.white.opacity(isDragging ? 0.30 : 0.22))
+                        .frame(height: trackHeight)
+
+                    Capsule()
+                        .fill(.white.opacity(isDragging ? 1.0 : 0.88))
+                        .frame(width: min(width, max(trackHeight, width * progressRatio)), height: trackHeight)
+                        .shadow(color: .white.opacity(isDragging ? 0.35 : 0), radius: 6)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                .contentShape(Rectangle())
+                .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.18), value: isDragging)
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                        .updating($gestureActive) { _, state, _ in
+                            state = true
+                        }
+                        .onChanged { value in
+                            let ratio = min(1, max(0, Double(value.location.x / width)))
+                            let target = ratio * safeDuration
+                            if !isDragging {
+                                isDragging = true
+                                hasCommittedCurrentGesture = false
+                                HapticManager.shared.impact(.light)
+                                onBeginDrag()
+                            }
+                            dragTime = target
+                        }
+                        .onEnded { value in
+                            let ratio = min(1, max(0, Double(value.location.x / width)))
+                            let target = ratio * safeDuration
+                            dragTime = target
+                            hasCommittedCurrentGesture = true
+                            isDragging = false
+                            onCommitSeek(target)
+                        }
+                )
+            }
+            .frame(height: 36)
+
+            HStack {
+                Text(Track.formatTime(displayedTime))
+                Spacer()
+                Text("−" + Track.formatTime(max(0, safeDuration - displayedTime)))
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.white.opacity(isDragging ? 0.95 : 0.75))
+            .padding(.horizontal, 2)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("播放进度")
+        .accessibilityValue("\(Track.formatTime(displayedTime)) / \(Track.formatTime(safeDuration))")
+        .accessibilityAdjustableAction { direction in
+            let step: TimeInterval = 15
+            switch direction {
+            case .increment:
+                onCommitSeek(min(safeDuration, currentTime + step))
+            case .decrement:
+                onCommitSeek(max(0, currentTime - step))
+            @unknown default:
+                break
+            }
+        }
+        .onChange(of: gestureActive) { wasActive, nowActive in
+            // 极端情况下手势被系统中断（未触发 onEnded），@GestureState 自动归 false 时兜底提交或解锁
+            if wasActive && !nowActive && isDragging && !hasCommittedCurrentGesture {
+                let target = dragTime
+                isDragging = false
+                hasCommittedCurrentGesture = true
+                onCommitSeek(target)
+            }
+        }
+        .onChange(of: trackID) { _, _ in
+            if isDragging {
+                isDragging = false
+                hasCommittedCurrentGesture = true
+                onCancelDrag()
+            }
+        }
+    }
 }
 
 private struct SingingLine: View {

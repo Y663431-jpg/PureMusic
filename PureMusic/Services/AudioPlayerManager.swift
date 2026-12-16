@@ -1162,10 +1162,12 @@ final class AudioPlayerManager: ObservableObject {
                     if itemSeconds.isFinite && itemSeconds > 0 {
                         self.duration = itemSeconds
                     }
-                    let targetSeek = self.pendingSeekTime ?? seekToAfterReady
+                    let pendingOverride = self.pendingSeekTime
                     self.pendingSeekTime = nil
-                    if let targetTime = targetSeek, targetTime >= 0 {
-                        if let reqID = readySeekRequestID {
+                    if let overrideTime = pendingOverride {
+                        self.seek(to: overrideTime)
+                    } else if let targetTime = seekToAfterReady, targetTime >= 0 {
+                        if let reqID = readySeekRequestID, self.seekRequestID == reqID {
                             self.performPlayerSeek(
                                 to: targetTime,
                                 requestID: reqID,
@@ -1174,6 +1176,16 @@ final class AudioPlayerManager: ObservableObject {
                         } else if targetTime > 0 {
                             self.seek(to: targetTime)
                         } else if autoResumeAfterReadySeek && !self.radioPaused {
+                            self.isSeekInFlight = false
+                            self.isSeekingManually = false
+                            self.player.play()
+                            self.isPlaying = true
+                        }
+                    } else if let reqID = readySeekRequestID, self.seekRequestID == reqID {
+                        self.seekTimeoutTask?.cancel()
+                        self.isSeekInFlight = false
+                        self.isSeekingManually = false
+                        if autoResumeAfterReadySeek && !self.radioPaused {
                             self.player.play()
                             self.isPlaying = true
                         }
