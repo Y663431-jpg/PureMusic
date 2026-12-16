@@ -5,7 +5,7 @@ import Foundation
 /// - 搜索：GET {baseURL}/search?keyword={kw}&page={page}
 ///   返回 JSON：[{ "id": "...", "title": "...", "artist": "...", "cover": "...", "duration": 215 }]
 /// - 播放流：GET {baseURL}/stream?id={id}
-///   返回 JSON：{ "url": "https://...", "headers": { "Referer": "..." } }
+///   返回 JSON：{ "url": "https://...", "headers": { "Referer": "..." }, "quality": "FLAC" }
 final class CustomAPIAudioSource: AudioSourceProtocol, @unchecked Sendable {
     let id = "custom_api"
     let name = "自定义音源 API"
@@ -20,7 +20,12 @@ final class CustomAPIAudioSource: AudioSourceProtocol, @unchecked Sendable {
         self.session = session
     }
 
-    func search(keyword: String, page: Int = 1) async throws -> [Track] {
+    func search(
+        keyword: String,
+        page: Int = 1,
+        preference: SearchPreference = .highQualityMusic
+    ) async throws -> [Track] {
+        _ = preference
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw AudioSourceError.emptyKeyword }
 
@@ -79,12 +84,19 @@ final class CustomAPIAudioSource: AudioSourceProtocol, @unchecked Sendable {
         struct CustomStreamResponse: Decodable {
             let url: String
             let headers: [String: String]?
+            let quality: String?
         }
 
         let decoded = try JSONDecoder().decode(CustomStreamResponse.self, from: data)
         guard let streamURL = URL(string: decoded.url) else {
             throw AudioSourceError.streamNotFound
         }
-        return ResolvedAudioStream(url: streamURL, headers: decoded.headers ?? [:])
+        let label = decoded.quality ?? "自定义音源"
+        return ResolvedAudioStream(
+            url: streamURL,
+            headers: decoded.headers ?? [:],
+            qualityLabel: label,
+            shortQualityLabel: label
+        )
     }
 }

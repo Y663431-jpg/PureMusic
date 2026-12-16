@@ -35,6 +35,10 @@ final class AudioCacheManager: ObservableObject {
         return fileManager.fileExists(atPath: target.path) ? target : nil
     }
 
+    func cachedQualityLabel(for track: Track) -> String? {
+        cachedIndex[track.id]?.qualityLabel
+    }
+
     func isCached(_ track: Track) -> Bool {
         localFileURL(for: track) != nil
     }
@@ -111,7 +115,11 @@ final class AudioCacheManager: ObservableObject {
         else {
             return ""
         }
-        return ByteCountFormatter.string(fromByteCount: size.int64Value, countStyle: .file)
+        let sizeText = ByteCountFormatter.string(fromByteCount: size.int64Value, countStyle: .file)
+        if let quality = cachedIndex[track.id]?.qualityLabel, !quality.isEmpty {
+            return "\(quality) · \(sizeText)"
+        }
+        return sizeText
     }
 
     // MARK: - Private
@@ -134,10 +142,17 @@ final class AudioCacheManager: ObservableObject {
     private func performDownload(track: Track, stream: ResolvedAudioStream) async throws {
         ensureCacheDirectory()
         let destination = fileURL(forTrackID: track.id)
-        let candidateURLs = [stream.url] + stream.backupURLs
+
+        var urlPairs: [(URL, String)] = []
+        for candidate in stream.candidates {
+            urlPairs.append((candidate.url, candidate.qualityLabel))
+            for backup in candidate.backupURLs {
+                urlPairs.append((backup, candidate.qualityLabel))
+            }
+        }
 
         var lastError: Error = AudioSourceError.streamNotFound
-        for candidateURL in candidateURLs {
+        for (candidateURL, qualityLabel) in urlPairs {
             do {
                 try await downloadSingleURL(
                     candidateURL,
@@ -145,7 +160,9 @@ final class AudioCacheManager: ObservableObject {
                     trackID: track.id,
                     destination: destination
                 )
-                cachedIndex[track.id] = track
+                var savedTrack = track
+                savedTrack.qualityLabel = "\(qualityLabel) · 离线"
+                cachedIndex[track.id] = savedTrack
                 persistCacheIndex()
                 rebuildCachedTrackList()
                 recalculateCacheSize()
@@ -202,7 +219,6 @@ final class AudioCacheManager: ObservableObject {
             return
         }
 
-        // 清理已不存在本地文件的无效索引
         var validIndex: [String: Track] = [:]
         for (id, track) in decoded {
             if fileManager.fileExists(atPath: fileURL(forTrackID: id).path) {

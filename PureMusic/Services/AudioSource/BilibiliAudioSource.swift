@@ -6,6 +6,7 @@ actor BilibiliCredentialStore {
         let cookieHeader: String
         let mixinKey: String
         let updatedAt: Date
+        let hasUserAuth: Bool
 
         var isExpired: Bool {
             Date().timeIntervalSince(updatedAt) > 6 * 3600
@@ -30,16 +31,24 @@ actor BilibiliCredentialStore {
     }
 
     func getCredentials(forceRefresh: Bool = false) async throws -> Credentials {
-        if !forceRefresh, let cached, !cached.isExpired {
+        let userCookie = BilibiliAuthStore.readStoredUserCookie() ?? ""
+        let currentlyHasUserAuth = !userCookie.isEmpty
+
+        if !forceRefresh,
+           let cached,
+           !cached.isExpired,
+           cached.hasUserAuth == currentlyHasUserAuth {
             return cached
         }
 
-        let cookieHeader = try await fetchAnonymousCookie()
-        let mixinKey = try await fetchWBIMixinKey(cookieHeader: cookieHeader)
+        let anonCookie = try await fetchAnonymousCookie()
+        let mergedCookie = currentlyHasUserAuth ? "\(anonCookie); \(userCookie)" : anonCookie
+        let mixinKey = try await fetchWBIMixinKey(cookieHeader: mergedCookie)
         let fresh = Credentials(
-            cookieHeader: cookieHeader,
+            cookieHeader: mergedCookie,
             mixinKey: mixinKey,
-            updatedAt: Date()
+            updatedAt: Date(),
+            hasUserAuth: currentlyHasUserAuth
         )
         self.cached = fresh
         return fresh
@@ -53,7 +62,8 @@ actor BilibiliCredentialStore {
         guard let cached else { return "尚未初始化（首次搜索或播放时自动获取）" }
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
-        return "已就绪 · 更新于 \(formatter.string(from: cached.updatedAt))"
+        let mode = cached.hasUserAuth ? "已携登录态" : "匿名凭证"
+        return "\(mode) · 更新于 \(formatter.string(from: cached.updatedAt))"
     }
 
     private func fetchAnonymousCookie() async throws -> String {
@@ -152,7 +162,7 @@ actor BilibiliCredentialStore {
 
 final class BilibiliAudioSource: AudioSourceProtocol, @unchecked Sendable {
     let id = "bilibili"
-    let name = "Bilibili 音频源"
+    let name = "Bilibili 高码率音频源"
 
     private let session: URLSession
     private let credentialStore: BilibiliCredentialStore
@@ -178,22 +188,33 @@ final class BilibiliAudioSource: AudioSourceProtocol, @unchecked Sendable {
         _ = try await credentialStore.getCredentials(forceRefresh: true)
     }
 
+    func invalidateCredentials() async {
+        await credentialStore.invalidate()
+    }
+
     func credentialStatus() async -> String {
         await credentialStore.currentStatusDescription()
     }
 
-    func search(keyword: String, page: Int = 1) async throws -> [Track] {
+    func search(
+        keyword: String,
+        page: Int = 1,
+        preference: SearchPreference = .highQualityMusic
+    ) async throws -> [Track] {
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw AudioSourceError.emptyKeyword
         }
 
-        let params: [String: String] = [
+        var params: [String: String] = [
             "search_type": "video",
             "keyword": trimmed,
             "page": String(max(1, page)),
-            "page_size": "20"
+            "page_size": "25"
         ]
+        if preference == .highQualityMusic {
+            params["order"] = "click"
+        }
 
         let data = try await performWBIRequest(
             endpoint: "https://api.bilibili.com/x/web-interface/wbi/search/type",
@@ -210,6 +231,7 @@ final class BilibiliAudioSource: AudioSourceProtocol, @unchecked Sendable {
                 let author: String?
                 let pic: String?
                 let duration: String?
+                let play: Int?
             }
             let code: Int
             let message: String?
@@ -228,7 +250,7 @@ final class BilibiliAudioSource: AudioSourceProtocol, @unchecked Sendable {
         }
 
         let items = decoded.data?.result ?? []
-        return items.compactMap { item -> Track? in
+        var tracks: [Track] = items.compactMap { item -> Track? in
             guard let bvid = item.bvid, !bvid.isEmpty else { return nil }
             let cleanTitle = Self.stripHTML(item.title ?? "未知标题")
             let author = Self.stripHTML(item.author ?? "未知作者")
@@ -240,9 +262,26 @@ final class BilibiliAudioSource: AudioSourceProtocol, @unchecked Sendable {
                 artist: author,
                 coverURLString: pic,
                 duration: duration,
-                sourceID: id
+                sourceID: id,
+                playCount: item.play
             )
         }
+
+        if preference == .highQualityMusic {
+            // 过滤掉时长异常过短（< 45秒）的片段，并优先展示高播放量/无损音乐标签视频
+            let filtered = tracks.filter { $0.duration >= 45 || $0.duration == 0 }
+            if !filtered.isEmpty {
+                tracks = filtered
+            }
+            tracks.sort { lhs, rhs in
+                let lScore = Self.musicQualityScore(for: lhs)
+                let rScore = Self.musicQualityScore(for: rhs)
+                if lScore != rScore { return lScore > rScore }
+                return (lhs.playCount ?? 0) > (rhs.playCount ?? 0)
+            }
+        }
+
+        return tracks
     }
 
     func resolveStream(for track: Track) async throws -> ResolvedAudioStream {
@@ -253,11 +292,12 @@ final class BilibiliAudioSource: AudioSourceProtocol, @unchecked Sendable {
             cid = try await fetchFirstCID(bvid: track.bvid)
         }
 
+        // 强制开启 fnval=4048 & fourk=1 以返回高码率 AAC、杜比与 Hi-Res FLAC 音频轨
         let params: [String: String] = [
             "bvid": track.bvid,
             "cid": String(cid),
-            "qn": "80",
-            "fnval": "16",
+            "qn": "120",
+            "fnval": "4048",
             "fnver": "0",
             "fourk": "1"
         ]
@@ -274,9 +314,15 @@ final class BilibiliAudioSource: AudioSourceProtocol, @unchecked Sendable {
             struct DashInfo: Decodable {
                 let audio: [DashAudioStream]?
                 let flac: FlacWrapper?
+                let dolby: DolbyWrapper?
             }
             struct FlacWrapper: Decodable {
+                let display: Bool?
                 let audio: DashAudioStream?
+            }
+            struct DolbyWrapper: Decodable {
+                let type: Int?
+                let audio: [DashAudioStream]?
             }
             struct DashAudioStream: Decodable {
                 let id: Int?
@@ -287,6 +333,7 @@ final class BilibiliAudioSource: AudioSourceProtocol, @unchecked Sendable {
                 let bandwidth: Int?
                 let mimeType: String?
                 let mime_type: String?
+                let codecs: String?
 
                 var resolvedBaseURL: String? { baseUrl ?? base_url }
                 var resolvedBackupURLs: [String] { backupUrl ?? backup_url ?? [] }
@@ -308,32 +355,131 @@ final class BilibiliAudioSource: AudioSourceProtocol, @unchecked Sendable {
             throw AudioSourceError.apiError(decoded.code, decoded.message ?? "获取音频流失败")
         }
 
-        let audioCandidates = decoded.data?.dash?.audio ?? []
-        let mp4Streams = audioCandidates.filter { $0.resolvedMimeType.lowercased().contains("mp4") }
-        let sortedCandidates = (mp4Streams.isEmpty ? audioCandidates : mp4Streams)
-            .sorted { ($0.bandwidth ?? 0) > ($1.bandwidth ?? 0) }
+        var orderedCandidates: [AudioStreamCandidate] = []
 
-        guard let best = sortedCandidates.first,
-              let primaryURLString = best.resolvedBaseURL,
-              let primaryURL = URL(string: primaryURLString)
-        else {
+        // 1. 最高优先级：Hi-Res 无损 FLAC (dash.flac.audio, id 30251)
+        if let flacAudio = decoded.data?.dash?.flac?.audio,
+           let urlStr = flacAudio.resolvedBaseURL,
+           let url = URL(string: urlStr) {
+            let backups = flacAudio.resolvedBackupURLs.compactMap { URL(string: $0) }
+            orderedCandidates.append(
+                AudioStreamCandidate(
+                    url: url,
+                    backupURLs: backups,
+                    qualityLabel: "Hi-Res FLAC",
+                    shortQualityLabel: "Hi-Res",
+                    bandwidth: flacAudio.bandwidth ?? 0,
+                    streamID: flacAudio.id ?? 30251
+                )
+            )
+        }
+
+        // 2. 次高优先级：杜比音频 (dash.dolby.audio, id 30250)
+        if let dolbyList = decoded.data?.dash?.dolby?.audio {
+            let sortedDolby = dolbyList.sorted { ($0.bandwidth ?? 0) > ($1.bandwidth ?? 0) }
+            for dolbyAudio in sortedDolby {
+                guard let urlStr = dolbyAudio.resolvedBaseURL,
+                      let url = URL(string: urlStr)
+                else { continue }
+                let backups = dolbyAudio.resolvedBackupURLs.compactMap { URL(string: $0) }
+                orderedCandidates.append(
+                    AudioStreamCandidate(
+                        url: url,
+                        backupURLs: backups,
+                        qualityLabel: "Dolby Audio",
+                        shortQualityLabel: "Dolby",
+                        bandwidth: dolbyAudio.bandwidth ?? 0,
+                        streamID: dolbyAudio.id ?? 30250
+                    )
+                )
+            }
+        }
+
+        // 3. 标准 DASH 音频轨：严格按 id（30280 > 30232 > 30216）与 bandwidth 降序排列，严禁默认选 30216 64K
+        let dashAudios = (decoded.data?.dash?.audio ?? []).sorted { lhs, rhs in
+            let lID = lhs.id ?? 0
+            let rID = rhs.id ?? 0
+            if lID != rID { return lID > rID }
+            return (lhs.bandwidth ?? 0) > (rhs.bandwidth ?? 0)
+        }
+
+        for stream in dashAudios {
+            guard let urlStr = stream.resolvedBaseURL,
+                  let url = URL(string: urlStr)
+            else { continue }
+            let backups = stream.resolvedBackupURLs.compactMap { URL(string: $0) }
+            let streamID = stream.id ?? 0
+            let bandwidth = stream.bandwidth ?? 0
+            let (label, shortLabel) = Self.qualityLabels(forStreamID: streamID, bandwidth: bandwidth)
+            orderedCandidates.append(
+                AudioStreamCandidate(
+                    url: url,
+                    backupURLs: backups,
+                    qualityLabel: label,
+                    shortQualityLabel: shortLabel,
+                    bandwidth: bandwidth,
+                    streamID: streamID
+                )
+            )
+        }
+
+        guard let best = orderedCandidates.first else {
             throw AudioSourceError.streamNotFound
         }
 
-        let backups = best.resolvedBackupURLs.compactMap { URL(string: $0) }
         let playbackHeaders: [String: String] = [
             "Referer": BilibiliCredentialStore.standardReferer,
             "User-Agent": BilibiliCredentialStore.standardUserAgent
         ]
 
         return ResolvedAudioStream(
-            url: primaryURL,
+            url: best.url,
             headers: playbackHeaders,
-            backupURLs: backups
+            backupURLs: best.backupURLs,
+            qualityLabel: best.qualityLabel,
+            shortQualityLabel: best.shortQualityLabel,
+            candidates: orderedCandidates
         )
     }
 
     // MARK: - Private Helpers
+
+    private static func qualityLabels(forStreamID id: Int, bandwidth: Int) -> (String, String) {
+        switch id {
+        case 30251:
+            return ("Hi-Res FLAC", "Hi-Res")
+        case 30250:
+            return ("Dolby Audio", "Dolby")
+        case 30280:
+            return ("192K AAC", "192K")
+        case 30232:
+            return ("132K AAC", "132K")
+        case 30216:
+            return ("64K AAC", "64K")
+        default:
+            let kbps = max(64, Int((Double(bandwidth) / 1000.0).rounded()))
+            return ("\(kbps)K AAC", "\(kbps)K")
+        }
+    }
+
+    private static func musicQualityScore(for track: Track) -> Int {
+        let title = track.title.lowercased()
+        var score = 0
+        let boostKeywords = ["hi-res", "hires", "flac", "无损", "高音质", "杜比", "dolby", "纯享", "完整版", "官方mv", "mv", "live", "cd"]
+        for word in boostKeywords where title.contains(word) {
+            score += 2
+        }
+        // 标准歌曲时长（1.5分钟 ~ 8分钟）加权
+        if track.duration >= 90 && track.duration <= 480 {
+            score += 2
+        }
+        if (track.playCount ?? 0) >= 100_000 {
+            score += 2
+        } else if (track.playCount ?? 0) >= 10_000 {
+            score += 1
+        }
+        return score
+    }
 
     private func fetchFirstCID(bvid: String) async throws -> Int {
         let credentials = try await credentialStore.getCredentials()
@@ -406,7 +552,6 @@ final class BilibiliAudioSource: AudioSourceProtocol, @unchecked Sendable {
             throw AudioSourceError.httpError(http.statusCode)
         }
 
-        // 检查 JSON 内层是否返回 -412 风控码
         if retryOn412,
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let code = json["code"] as? Int,

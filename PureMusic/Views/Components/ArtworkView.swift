@@ -19,36 +19,41 @@ final class ImageMemoryCache {
     }
 }
 
+/// 严格按容器边界裁剪的封面组件，使用 overlay + clipped 防止 16:9 原图撑破父级布局。
 struct ArtworkView: View {
     let url: URL?
     var cornerRadius: CGFloat = 12
     @State private var loadedImage: UIImage?
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
+        Color.clear
+            .overlay {
+                ZStack {
                     LinearGradient(
                         colors: [Color.white.opacity(0.14), Color.white.opacity(0.05)],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
-                )
 
-            if let image = loadedImage {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                Image(systemName: "music.note")
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    if let image = loadedImage {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Image(systemName: "music.note")
+                            .font(.system(size: 22, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.45))
+                    }
+                }
             }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .task(id: url?.absoluteString) {
-            await loadArtwork()
-        }
+            .clipped()
+            .clipShape(shape)
+            .contentShape(shape)
+            .task(id: url?.absoluteString) {
+                await loadArtwork()
+            }
     }
 
     private func loadArtwork() async {

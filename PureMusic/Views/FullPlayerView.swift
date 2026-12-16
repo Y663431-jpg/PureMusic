@@ -11,6 +11,8 @@ struct FullPlayerView: View {
     @State private var dragSliderTime: TimeInterval = 0
     @State private var showQueueSheet = false
     @State private var showAddToPlaylist = false
+    @State private var showQualitySheet = false
+    @State private var showSleepTimerDialog = false
 
     private enum PlayerDisplayTab: String, CaseIterable, Identifiable {
         case artwork = "封面"
@@ -19,63 +21,70 @@ struct FullPlayerView: View {
     }
 
     var body: some View {
-        ZStack {
-            // 纯黑主画布 + 极低透明度封面环境光晕
-            Color.black.ignoresSafeArea()
-
-            if let track = player.currentTrack {
-                ArtworkView(url: track.coverURL, cornerRadius: 0)
-                    .ignoresSafeArea()
-                    .blur(radius: 72)
-                    .opacity(0.24)
-                    .allowsHitTesting(false)
-            }
-
-            LinearGradient(
-                colors: [Color.black.opacity(0.55), Color.black.opacity(0.88), Color.black],
-                startPoint: .top,
-                endPoint: .bottom
+        GeometryReader { geo in
+            let horizontalPadding: CGFloat = 24
+            let coverSide = max(
+                180,
+                min(geo.size.width - horizontalPadding * 2, geo.size.height * 0.39)
             )
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
 
-            VStack(spacing: 18) {
-                topBar
+            ZStack {
+                // 纯黑主背景 + 极低透明度封面环境微光（完全锁定在背景层，绝不影响前景布局）
+                Color.black.ignoresSafeArea()
 
-                if let error = player.errorMessage {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                        Text(error)
-                            .font(.caption)
-                            .foregroundStyle(.white)
-                            .lineLimit(2)
-                        Spacer()
+                if let track = player.currentTrack {
+                    ArtworkView(url: track.coverURL, cornerRadius: 0)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .blur(radius: 75)
+                        .opacity(0.16)
+                        .clipped()
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                }
+
+                LinearGradient(
+                    colors: [Color.black.opacity(0.50), Color.black.opacity(0.86), Color.black],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+
+                // 主前景内容容器
+                VStack(spacing: 0) {
+                    topBar
+                        .padding(.horizontal, horizontalPadding)
+                        .padding(.top, 8)
+                        .padding(.bottom, 12)
+
+                    if let error = player.errorMessage {
+                        errorBanner(error)
+                            .padding(.horizontal, horizontalPadding)
+                            .padding(.bottom, 8)
                     }
-                    .padding(10)
-                    .pureGlassCard(cornerRadius: 12, tint: .orange)
-                }
 
-                // 中央内容区：封面 / 滚动同步歌词
-                Group {
-                    if displayTab == .artwork {
-                        artworkStage
-                    } else {
-                        lyricsStage
+                    // 中央展示区：封面模式 / 同步歌词模式
+                    Group {
+                        if displayTab == .artwork {
+                            artworkStage(coverSide: coverSide, horizontalPadding: horizontalPadding)
+                        } else {
+                            lyricsStage(horizontalPadding: horizontalPadding)
+                        }
                     }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // 进度条与控制栏
-                VStack(spacing: 18) {
-                    progressBarSection
-                    mainControlsSection
-                    bottomActionBar
+                    // 底部播放控制模块（进度条 + 5键主控 + 4键底部玻璃功能栏）
+                    VStack(spacing: 18) {
+                        progressBarSection
+                        mainControlsSection
+                        bottomFourButtonBar
+                    }
+                    .padding(.horizontal, horizontalPadding)
+                    .padding(.top, 12)
+                    .padding(.bottom, max(16, geo.safeAreaInsets.bottom > 0 ? 12 : 20))
                 }
+                .frame(width: geo.size.width, height: geo.size.height)
             }
-            .padding(.horizontal, 22)
-            .padding(.top, 10)
-            .padding(.bottom, 22)
         }
         .toolbarColorScheme(.dark, for: .navigationBar)
         .sheet(isPresented: $showQueueSheet) {
@@ -88,12 +97,30 @@ struct FullPlayerView: View {
                     .presentationDetents([.medium, .large])
             }
         }
+        .sheet(isPresented: $showQualitySheet) {
+            QualitySelectorSheet()
+                .presentationDetents([.medium])
+        }
+        .confirmationDialog(
+            "定时关闭",
+            isPresented: $showSleepTimerDialog,
+            titleVisibility: .visible
+        ) {
+            ForEach(SleepTimerOption.allCases) { option in
+                Button(
+                    player.sleepTimerOption == option ? "✓ \(option.title)" : option.title
+                ) {
+                    player.setSleepTimer(option)
+                }
+            }
+            Button("取消", role: .cancel) {}
+        }
     }
 
-    // MARK: - Top Bar
+    // MARK: - 1. 顶部栏（左下拉收起 / 中「封面 | 歌词」液态玻璃胶囊 / 右更多与定时）
 
     private var topBar: some View {
-        HStack {
+        HStack(spacing: 12) {
             Button {
                 HapticManager.shared.impact(.light)
                 dismiss()
@@ -101,49 +128,85 @@ struct FullPlayerView: View {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
+                    .frame(width: 40, height: 40)
                     .pureGlassCircle(interactive: true)
             }
             .buttonStyle(.plain)
 
-            Spacer()
+            Spacer(minLength: 8)
 
-            Picker("视图模式", selection: $displayTab) {
+            // 居中「封面 | 歌词」液态玻璃胶囊切换（强制高对比度白字，防浅色模式吞字）
+            HStack(spacing: 4) {
                 ForEach(PlayerDisplayTab.allCases) { tab in
-                    Text(tab.rawValue).tag(tab)
+                    let isSelected = displayTab == tab
+                    Button {
+                        HapticManager.shared.selection()
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                            displayTab = tab
+                        }
+                    } label: {
+                        Text(tab.rawValue)
+                            .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? .white : .white.opacity(0.60))
+                            .frame(width: 68, height: 32)
+                            .background {
+                                if isSelected {
+                                    Capsule()
+                                        .fill(Color.white.opacity(0.20))
+                                }
+                            }
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
             }
-            .pickerStyle(.segmented)
-            .frame(width: 150)
+            .padding(4)
+            .pureGlassCapsule(interactive: false)
 
-            Spacer()
+            Spacer(minLength: 8)
 
-            Button {
-                showAddToPlaylist = true
+            Menu {
+                Button {
+                    showAddToPlaylist = true
+                } label: {
+                    Label("添加到歌单", systemImage: "text.badge.plus")
+                }
+
+                Button {
+                    showQualitySheet = true
+                } label: {
+                    Label("音质选择（\(player.currentQualityLabel)）", systemImage: "hifispeaker")
+                }
+
+                Button {
+                    showSleepTimerDialog = true
+                } label: {
+                    Label("定时关闭", systemImage: "moon.zzz")
+                }
             } label: {
-                Image(systemName: "text.badge.plus")
+                Image(systemName: "ellipsis")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
+                    .frame(width: 40, height: 40)
                     .pureGlassCircle(interactive: true)
             }
-            .buttonStyle(.plain)
+            .tint(.white)
             .disabled(player.currentTrack == nil)
         }
+        .frame(height: 44)
     }
 
-    // MARK: - Artwork Stage
+    // MARK: - 2 & 3. 居中 1:1 裁剪大封面 + 紧贴下方的歌曲信息与音质标签栏
 
-    private var artworkStage: some View {
-        VStack(spacing: 22) {
-            Spacer(minLength: 4)
+    private func artworkStage(coverSide: CGFloat, horizontalPadding: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 6)
 
-            ArtworkView(url: player.currentTrack?.coverURL, cornerRadius: 24)
-                .aspectRatio(1, contentMode: .fit)
-                .frame(maxWidth: 310)
-                .scaleEffect(player.isPlaying ? 1.0 : 0.92)
-                .shadow(color: .black.opacity(0.65), radius: 28, y: 14)
-                .animation(.spring(response: 0.45, dampingFraction: 0.78), value: player.isPlaying)
+            ArtworkView(url: player.currentTrack?.coverURL, cornerRadius: 20)
+                .frame(width: coverSide, height: coverSide)
+                .scaleEffect(player.isPlaying ? 1.0 : 0.94)
+                .shadow(color: .black.opacity(0.55), radius: 22, y: 12)
+                .animation(.spring(response: 0.42, dampingFraction: 0.8), value: player.isPlaying)
                 .onTapGesture {
                     HapticManager.shared.selection()
                     withAnimation(.easeInOut(duration: 0.25)) {
@@ -151,50 +214,34 @@ struct FullPlayerView: View {
                     }
                 }
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 14)
 
             if let track = player.currentTrack {
-                HStack(alignment: .center, spacing: 12) {
+                HStack(alignment: .center, spacing: 14) {
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
-                            Text(player.isPlayingFromCache ? "本地离线缓存" : "在线高音质流")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(player.isPlayingFromCache ? .green : .white.opacity(0.75))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(
-                                    Capsule().fill(Color.white.opacity(0.1))
-                                )
-
-                            if let remaining = player.sleepTimerRemaining {
-                                Text("定时 \(Track.formatTime(remaining))")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.orange)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(Capsule().fill(Color.orange.opacity(0.18)))
-                            } else if player.sleepTimerOption == .endOfTrack {
-                                Text("播完暂停")
-                                    .font(.caption2)
-                                    .foregroundStyle(.orange)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(Capsule().fill(Color.orange.opacity(0.18)))
-                            }
-                        }
-
                         Text(track.title)
                             .font(.title3.weight(.bold))
                             .foregroundStyle(.white)
                             .lineLimit(2)
+                            .multilineTextAlignment(.leading)
 
-                        Text(track.artist)
-                            .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.68))
-                            .lineLimit(1)
+                        HStack(spacing: 8) {
+                            Text(track.artist)
+                                .font(.subheadline)
+                                .foregroundStyle(.white.opacity(0.68))
+                                .lineLimit(1)
+
+                            Button {
+                                HapticManager.shared.selection()
+                                showQualitySheet = true
+                            } label: {
+                                qualityBadge(label: player.currentQualityLabel)
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
 
-                    Spacer()
+                    Spacer(minLength: 6)
 
                     Button {
                         library.toggleFavorite(track)
@@ -207,25 +254,64 @@ struct FullPlayerView: View {
                     }
                     .buttonStyle(.plain)
                 }
+                .padding(.horizontal, horizontalPadding)
             }
         }
     }
 
+    private func qualityBadge(label: String) -> some View {
+        let accent: Color = {
+            if label.contains("Hi-Res") || label.contains("FLAC") {
+                return Color(red: 1.0, green: 0.82, blue: 0.36)
+            } else if label.contains("Dolby") {
+                return Color(red: 0.42, green: 0.78, blue: 1.0)
+            } else if label.contains("192K") || label.contains("离线") {
+                return Color(red: 0.42, green: 0.90, blue: 0.62)
+            }
+            return Color.white.opacity(0.85)
+        }()
+
+        return HStack(spacing: 4) {
+            if player.isPlayingFromCache {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 9))
+            }
+            Text(label)
+                .font(.system(size: 10, weight: .semibold))
+                .lineLimit(1)
+        }
+        .foregroundStyle(accent)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(
+            Capsule()
+                .fill(accent.opacity(0.14))
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(accent.opacity(0.35), lineWidth: 0.6)
+        )
+    }
+
     // MARK: - Synced Lyrics Stage
 
-    private var lyricsStage: some View {
+    private func lyricsStage(horizontalPadding: CGFloat) -> some View {
         VStack(spacing: 12) {
             if let track = player.currentTrack {
-                VStack(spacing: 3) {
+                VStack(spacing: 4) {
                     Text(track.title)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.headline.weight(.semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                    Text(track.artist)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.6))
-                        .lineLimit(1)
+                    HStack(spacing: 8) {
+                        Text(track.artist)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.65))
+                            .lineLimit(1)
+                        qualityBadge(label: player.currentQualityLabel)
+                    }
                 }
+                .padding(.horizontal, horizontalPadding)
             }
 
             if player.isFetchingLyrics {
@@ -241,7 +327,7 @@ struct FullPlayerView: View {
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
                         LazyVStack(spacing: 18) {
-                            Color.clear.frame(height: 60)
+                            Color.clear.frame(height: 56)
 
                             ForEach(Array(player.lyrics.enumerated()), id: \.element.id) { index, line in
                                 let isCurrent = index == player.currentLyricIndex
@@ -251,7 +337,7 @@ struct FullPlayerView: View {
                                     .multilineTextAlignment(.center)
                                     .scaleEffect(isCurrent ? 1.03 : 1.0)
                                     .frame(maxWidth: .infinity)
-                                    .padding(.horizontal, 8)
+                                    .padding(.horizontal, horizontalPadding)
                                     .id(index)
                                     .contentShape(Rectangle())
                                     .onTapGesture {
@@ -261,7 +347,7 @@ struct FullPlayerView: View {
                                     .animation(.easeInOut(duration: 0.2), value: isCurrent)
                             }
 
-                            Color.clear.frame(height: 80)
+                            Color.clear.frame(height: 72)
                         }
                     }
                     .onChange(of: player.currentLyricIndex) { _, newIndex in
@@ -277,10 +363,11 @@ struct FullPlayerView: View {
                 ScrollView(showsIndicators: false) {
                     Text(plain)
                         .font(.body)
-                        .foregroundStyle(.white.opacity(0.75))
+                        .foregroundStyle(.white.opacity(0.78))
                         .multilineTextAlignment(.center)
                         .lineSpacing(10)
                         .frame(maxWidth: .infinity)
+                        .padding(.horizontal, horizontalPadding)
                         .padding(.vertical, 24)
                 }
             } else {
@@ -288,16 +375,16 @@ struct FullPlayerView: View {
                     Image(systemName: "quote.bubble")
                         .font(.system(size: 32))
                         .foregroundStyle(.white.opacity(0.4))
-                    Text("暂未匹配到歌词")
+                    Text("暂未匹配到同步歌词")
                         .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.6))
+                        .foregroundStyle(.white.opacity(0.65))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
 
-    // MARK: - Progress & Controls
+    // MARK: - 4. 进度条区域
 
     private var progressBarSection: some View {
         let maxDuration = max(player.duration, 1)
@@ -329,20 +416,24 @@ struct FullPlayerView: View {
                 Text(Track.formatTime(player.duration))
             }
             .font(.caption.monospacedDigit())
-            .foregroundStyle(.white.opacity(0.6))
+            .foregroundStyle(.white.opacity(0.75))
+            .padding(.horizontal, 2)
         }
     }
 
+    // MARK: - 5. 5键标准横排主控制栏（居中对称）
+
     private var mainControlsSection: some View {
-        PureGlassContainer(spacing: 16) {
-            HStack {
+        PureGlassContainer(spacing: 14) {
+            HStack(spacing: 0) {
                 Button {
                     player.cyclePlaybackMode()
                 } label: {
                     Image(systemName: player.playbackMode.iconName)
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(player.playbackMode == .listLoop ? .white.opacity(0.75) : Color.accentColor)
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(player.playbackMode == .listLoop ? .white.opacity(0.88) : Color.accentColor)
                         .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
@@ -354,7 +445,8 @@ struct FullPlayerView: View {
                     Image(systemName: "backward.fill")
                         .font(.system(size: 26, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 52, height: 52)
+                        .frame(width: 48, height: 48)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
@@ -369,12 +461,12 @@ struct FullPlayerView: View {
                                 .tint(.white)
                         } else {
                             Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: 30, weight: .bold))
+                                .font(.system(size: 28, weight: .bold))
                                 .foregroundStyle(.white)
                                 .offset(x: player.isPlaying ? 0 : 2)
                         }
                     }
-                    .frame(width: 72, height: 72)
+                    .frame(width: 68, height: 68)
                     .pureGlassCircle(tint: .accentColor, interactive: true)
                 }
                 .buttonStyle(.plain)
@@ -387,7 +479,8 @@ struct FullPlayerView: View {
                     Image(systemName: "forward.fill")
                         .font(.system(size: 26, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 52, height: 52)
+                        .frame(width: 48, height: 48)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
@@ -398,91 +491,246 @@ struct FullPlayerView: View {
                     showQueueSheet = true
                 } label: {
                     Image(systemName: "list.bullet")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.85))
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(.white)
                         .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         }
     }
 
-    private var bottomActionBar: some View {
-        PureGlassContainer(spacing: 12) {
-            HStack(spacing: 12) {
-                // 一键缓存按钮
-                if let track = player.currentTrack {
-                    Button {
-                        if cacheManager.isCached(track) {
-                            HapticManager.shared.selection()
-                        } else if cacheManager.isDownloading(track) {
-                            cacheManager.cancelDownload(trackID: track.id)
-                        } else {
-                            HapticManager.shared.impact(.light)
-                            cacheManager.download(track: track)
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            if cacheManager.isCached(track) {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundStyle(.green)
-                                Text("已缓存")
-                            } else if let progress = cacheManager.downloadProgress[track.id] {
-                                ProgressView(value: progress)
-                                    .progressViewStyle(.circular)
-                                    .scaleEffect(0.7)
-                                Text("\(Int(progress * 100))%")
-                                    .monospacedDigit()
-                            } else {
-                                Image(systemName: "arrow.down.circle")
-                                Text("一键缓存")
-                            }
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
-                        .pureGlassCapsule(interactive: true)
-                    }
-                    .buttonStyle(.plain)
-                }
+    // MARK: - 6. 底部 4 键液态玻璃操作栏（图标在上、小字在下，强制白色前景防吞字）
 
-                // 定时关闭菜单
-                Menu {
-                    ForEach(SleepTimerOption.allCases) { option in
-                        Button {
-                            player.setSleepTimer(option)
-                        } label: {
-                            if player.sleepTimerOption == option {
-                                Label(option.title, systemImage: "checkmark")
-                            } else {
-                                Text(option.title)
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "moon.zzz.fill")
-                            .foregroundStyle(player.sleepTimerOption == .off ? .white : .orange)
-                        if let remaining = player.sleepTimerRemaining {
-                            Text(Track.formatTime(remaining))
-                                .monospacedDigit()
-                        } else if player.sleepTimerOption == .endOfTrack {
-                            Text("播完暂停")
-                        } else {
-                            Text("定时关闭")
-                        }
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-                    .pureGlassCapsule(interactive: true)
-                }
+    private var bottomFourButtonBar: some View {
+        PureGlassContainer(spacing: 10) {
+            HStack(spacing: 10) {
+                cacheActionButton
+                qualityActionButton
+                lyricsToggleButton
+                sleepTimerButton
             }
         }
     }
+
+    private var cacheActionButton: some View {
+        let track = player.currentTrack
+        let isCached = track.map { cacheManager.isCached($0) } ?? false
+        let progress = track.flatMap { cacheManager.downloadProgress[$0.id] }
+
+        let iconName: String = {
+            if isCached { return "checkmark.circle.fill" }
+            if progress != nil { return "arrow.down.circle.dotted" }
+            return "arrow.down.circle"
+        }()
+
+        let titleText: String = {
+            if isCached { return "已缓存" }
+            if let p = progress { return "\(Int(p * 100))%" }
+            return "缓存"
+        }()
+
+        return glassToolButton(
+            icon: iconName,
+            iconColor: isCached ? .green : .white,
+            title: titleText
+        ) {
+            guard let track else { return }
+            if isCached {
+                HapticManager.shared.selection()
+            } else if progress != nil {
+                cacheManager.cancelDownload(trackID: track.id)
+            } else {
+                HapticManager.shared.impact(.light)
+                cacheManager.download(track: track)
+            }
+        }
+    }
+
+    private var qualityActionButton: some View {
+        glassToolButton(
+            icon: "hifispeaker.fill",
+            iconColor: .white,
+            title: player.currentShortQualityLabel
+        ) {
+            HapticManager.shared.selection()
+            showQualitySheet = true
+        }
+    }
+
+    private var lyricsToggleButton: some View {
+        glassToolButton(
+            icon: displayTab == .artwork ? "quote.bubble" : "photo",
+            iconColor: .white,
+            title: displayTab == .artwork ? "歌词" : "封面"
+        ) {
+            HapticManager.shared.selection()
+            withAnimation(.easeInOut(duration: 0.22)) {
+                displayTab = (displayTab == .artwork) ? .lyrics : .artwork
+            }
+        }
+    }
+
+    private var sleepTimerButton: some View {
+        let isActive = player.sleepTimerOption != .off
+        let label: String = {
+            if let remaining = player.sleepTimerRemaining {
+                return Track.formatTime(remaining)
+            }
+            if player.sleepTimerOption == .endOfTrack {
+                return "播完停"
+            }
+            return "定时关闭"
+        }()
+
+        return glassToolButton(
+            icon: "moon.zzz.fill",
+            iconColor: isActive ? .orange : .white,
+            title: label
+        ) {
+            HapticManager.shared.selection()
+            showSleepTimerDialog = true
+        }
+    }
+
+    private func glassToolButton(
+        icon: String,
+        iconColor: Color,
+        title: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(iconColor)
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 54)
+            .pureGlassCard(cornerRadius: 16, interactive: true)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func errorBanner(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.white)
+                .lineLimit(2)
+            Spacer()
+        }
+        .padding(10)
+        .pureGlassCard(cornerRadius: 12, tint: .orange)
+    }
 }
+
+// MARK: - 音质轨道详情与切换弹窗
+
+private struct QualitySelectorSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var player: AudioPlayerManager
+    @EnvironmentObject private var biliAuth: BilibiliAuthStore
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "hifispeaker.2.fill")
+                                .foregroundStyle(Color.accentColor)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("当前播放音质：\(player.currentQualityLabel)")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                Text(
+                                    biliAuth.isLoggedIn
+                                        ? "已启用 B 站登录态，优先匹配 Hi-Res / Dolby / 192K"
+                                        : "当前为匿名模式；前往「设置」登录 B 站可解锁 192K / Hi-Res 无损"
+                                )
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.65))
+                            }
+                            Spacer()
+                        }
+                        .padding(14)
+                        .pureGlassCard(cornerRadius: 16)
+
+                        if player.isPlayingFromCache {
+                            Text("当前正在播放本地离线缓存文件（Documents/AudioCache），如需在线切换其他音质请先删除此曲缓存。")
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.65))
+                                .padding(.horizontal, 4)
+                        } else if player.availableCandidates.isEmpty {
+                            Text("当前暂无可切换的其他音质轨道。")
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.65))
+                                .padding(.horizontal, 4)
+                        } else {
+                            Text("当前曲目可用音质轨（按优先级排序）")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.65))
+                                .padding(.horizontal, 4)
+
+                            ForEach(player.availableCandidates) { candidate in
+                                let isSelected = player.activeCandidateID == candidate.id
+                                Button {
+                                    player.switchQuality(to: candidate)
+                                    dismiss()
+                                } label: {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(candidate.qualityLabel)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(.white)
+                                            let kbps = candidate.bandwidth > 0
+                                                ? "\(Int((Double(candidate.bandwidth) / 1000.0).rounded())) kbps · ID \(candidate.streamID)"
+                                                : "流 ID \(candidate.streamID)"
+                                            Text(kbps)
+                                                .font(.caption2.monospacedDigit())
+                                                .foregroundStyle(.white.opacity(0.60))
+                                        }
+                                        Spacer()
+                                        if isSelected {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .foregroundStyle(.green)
+                                        }
+                                    }
+                                    .padding(14)
+                                    .pureGlassCard(cornerRadius: 14, interactive: true)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding()
+                }
+            }
+            .navigationTitle("音质信息")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                        .foregroundStyle(.white)
+                }
+            }
+        }
+        .toolbarColorScheme(.dark, for: .navigationBar)
+    }
+}
+
+// MARK: - 播放队列弹窗
 
 private struct PlaybackQueueSheet: View {
     @Environment(\.dismiss) private var dismiss
