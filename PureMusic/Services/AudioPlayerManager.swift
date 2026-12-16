@@ -46,6 +46,7 @@ final class AudioPlayerManager: ObservableObject {
     private var itemFailedObserver: NSObjectProtocol?
     private var statusObservation: NSKeyValueObservation?
     private var loadTask: Task<Void, Never>?
+    private var switchTask: Task<Void, Never>?
     private var lyricsTask: Task<Void, Never>?
     private var artworkTask: Task<Void, Never>?
     private var sleepTimer: Timer?
@@ -97,10 +98,15 @@ final class AudioPlayerManager: ObservableObject {
         let resumeTime = currentTime
         let shouldPlay = isPlaying
 
+        switchTask?.cancel()
         isLoading = true
         isPlayingFromCache = false
         errorMessage = nil
-        playCandidates([candidate], seekToAfterReady: resumeTime, autoPlay: shouldPlay)
+
+        switchTask = Task { [weak self] in
+            guard let self else { return }
+            await self.playCandidates([candidate], seekToAfterReady: resumeTime, autoPlay: shouldPlay)
+        }
         HapticManager.shared.selection()
     }
 
@@ -150,6 +156,7 @@ final class AudioPlayerManager: ObservableObject {
 
     func stop() {
         loadTask?.cancel()
+        switchTask?.cancel()
         player.pause()
         player.replaceCurrentItem(with: nil)
         currentTrack = nil
@@ -275,6 +282,7 @@ final class AudioPlayerManager: ObservableObject {
 
     private func startPlayingTrack(_ track: Track) {
         loadTask?.cancel()
+        switchTask?.cancel()
         lyricsTask?.cancel()
         artworkTask?.cancel()
         clearItemObservers()
@@ -292,8 +300,8 @@ final class AudioPlayerManager: ObservableObject {
         currentLyricIndex = 0
         availableCandidates = []
         activeCandidateID = nil
-        currentQualityLabel = "解析纯音轨..."
-        currentShortQualityLabel = "解析中"
+        currentQualityLabel = "探测高码率..."
+        currentShortQualityLabel = "探测中"
 
         LibraryStore.shared.recordPlayed(track)
         configureAudioSession()
@@ -316,7 +324,7 @@ final class AudioPlayerManager: ObservableObject {
                 return
             }
 
-            // 2. 在线通过 InnerTube (IOS -> ANDROID_VR -> HLS) 解析 audio/mp4 高码率纯音轨
+            // 2. 多客户端顺序回退 + Range 探活后获取可播高码率流
             do {
                 let source = AudioSourceManager.shared.source(for: track.sourceID)
                 let stream = try await source.resolveStream(for: track)
@@ -327,24 +335,39 @@ final class AudioPlayerManager: ObservableObject {
                     throw AudioSourceError.streamNotFound
                 }
 
-                self.playCandidates(stream.candidates, seekToAfterReady: nil, autoPlay: true)
+                await self.playCandidates(stream.candidates, seekToAfterReady: nil, autoPlay: true)
             } catch {
                 guard !Task.isCancelled else { return }
                 self.isLoading = false
                 self.isPlaying = false
                 self.currentQualityLabel = "加载失败"
                 self.currentShortQualityLabel = "失败"
-                self.errorMessage = error.localizedDescription
+                self.errorMessage = Self.formatDetailedError(error: error, item: nil)
                 HapticManager.shared.notification(.error)
             }
         }
     }
 
-    private static func makeStreamingItem(url: URL, headers: [String: String]) -> AVPlayerItem {
-        let options: [String: Any] = headers.isEmpty
+    /// 构造播放项：
+    /// - 普通 .m4a 直链优先经由本地 NWListener HTTP 代理（127.0.0.1:<port>/stream/<token>.m4a）透传 User-Agent 与 Range，
+    ///   规避 iOS AVPlayer 直连 googlevideo.com 的 AVURLAssetHTTPHeaderFieldsKey 限制与 -11800 错误；
+    /// - HLS (.m3u8) 直接交由 AVURLAsset 原生播放。
+    private func makePlayerItem(for candidate: AudioStreamCandidate) async -> AVPlayerItem {
+        if !candidate.isHLS {
+            if let localProxyURL = await LocalAudioProxyServer.shared.registerStream(
+                remoteURL: candidate.url,
+                headers: candidate.headers,
+                fileExtension: "m4a",
+                contentType: "audio/mp4"
+            ) {
+                return AVPlayerItem(url: localProxyURL)
+            }
+        }
+
+        let options: [String: Any] = candidate.headers.isEmpty
             ? [:]
-            : ["AVURLAssetHTTPHeaderFieldsKey": headers]
-        let asset = AVURLAsset(url: url, options: options)
+            : ["AVURLAssetHTTPHeaderFieldsKey": candidate.headers]
+        let asset = AVURLAsset(url: candidate.url, options: options)
         return AVPlayerItem(asset: asset)
     }
 
@@ -361,13 +384,15 @@ final class AudioPlayerManager: ObservableObject {
         _ candidates: [AudioStreamCandidate],
         seekToAfterReady: TimeInterval?,
         autoPlay: Bool
-    ) {
+    ) async {
         guard let current = candidates.first else {
             isLoading = false
             isPlaying = false
             currentQualityLabel = "播放失败"
             currentShortQualityLabel = "失败"
-            errorMessage = "当前曲目的所有音频流均无法播放，请检查代理或切换节点"
+            if errorMessage == nil {
+                errorMessage = "当前曲目的所有候选音频流均播放失败"
+            }
             return
         }
 
@@ -376,7 +401,9 @@ final class AudioPlayerManager: ObservableObject {
         currentQualityLabel = current.qualityLabel
         currentShortQualityLabel = current.shortQualityLabel
 
-        let item = Self.makeStreamingItem(url: current.url, headers: current.headers)
+        let item = await makePlayerItem(for: current)
+        guard !Task.isCancelled else { return }
+
         let remaining = Array(candidates.dropFirst())
         bindItemLifecycle(
             item: item,
@@ -406,6 +433,7 @@ final class AudioPlayerManager: ObservableObject {
                 switch observedItem.status {
                 case .readyToPlay:
                     self.isLoading = false
+                    self.errorMessage = nil
                     let itemSeconds = observedItem.duration.seconds
                     if itemSeconds.isFinite && itemSeconds > 0 {
                         self.duration = itemSeconds
@@ -415,9 +443,9 @@ final class AudioPlayerManager: ObservableObject {
                     }
                     self.updateNowPlayingInfo()
                 case .failed:
+                    let detailedReason = Self.formatDetailedError(error: observedItem.error, item: observedItem)
                     if !remainingCandidates.isEmpty {
-                        // 若主直链 403 或不可播放，自动回退下一候选轨（含 HLS 音频流）
-                        self.playCandidates(
+                        await self.playCandidates(
                             remainingCandidates,
                             seekToAfterReady: seekToAfterReady,
                             autoPlay: true
@@ -425,7 +453,8 @@ final class AudioPlayerManager: ObservableObject {
                     } else {
                         self.isLoading = false
                         self.isPlaying = false
-                        self.errorMessage = observedItem.error?.localizedDescription ?? "音频解码或流加载失败"
+                        self.errorMessage = detailedReason
+                        HapticManager.shared.notification(.error)
                     }
                 default:
                     break
@@ -456,17 +485,19 @@ final class AudioPlayerManager: ObservableObject {
         ) { [weak self] notification in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                let err = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+                let detailedReason = Self.formatDetailedError(error: err, item: item)
                 if !remainingCandidates.isEmpty {
-                    self.playCandidates(
+                    await self.playCandidates(
                         remainingCandidates,
                         seekToAfterReady: self.currentTime,
                         autoPlay: true
                     )
                 } else {
-                    let err = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
                     self.isLoading = false
                     self.isPlaying = false
-                    self.errorMessage = err?.localizedDescription ?? "播放异常中断"
+                    self.errorMessage = detailedReason
+                    HapticManager.shared.notification(.error)
                 }
             }
         }
@@ -483,6 +514,60 @@ final class AudioPlayerManager: ObservableObject {
             NotificationCenter.default.removeObserver(observer)
             itemFailedObserver = nil
         }
+    }
+
+    // MARK: - Detailed Error Diagnostics (Never Show Generic "未知错误")
+
+    private static func formatDetailedError(error: Error?, item: AVPlayerItem?) -> String {
+        // 1. 优先提取 AVPlayerItemErrorLog 里的真实 HTTP 状态码（如 403 / 410 / 502）
+        if let lastEvent = item?.errorLog()?.events.last {
+            let status = lastEvent.errorStatusCode
+            let domain = lastEvent.errorDomain
+            let comment = lastEvent.errorComment ?? ""
+            if status == 403 || status == -12660 {
+                return "HTTP 403 音频流被拦截（\(domain) \(status)）"
+            }
+            if status >= 400 && status < 600 {
+                return "HTTP \(status) 服务器拒绝（\(comment.isEmpty ? domain : comment)）"
+            }
+            if !comment.isEmpty {
+                return "\(domain) (\(status)): \(comment)"
+            }
+        }
+
+        guard let error else {
+            return "播放器未能初始化音频流（无错误对象）"
+        }
+
+        if let sourceErr = error as? AudioSourceError {
+            return sourceErr.localizedDescription
+        }
+
+        let nsError = error as NSError
+        var parts: [String] = []
+
+        // 递归提取底层 underlyingError（AVError -11800 的真正原因都在 underlyingError 里）
+        var current: NSError? = nsError
+        var depth = 0
+        while let err = current, depth < 4 {
+            let domain = err.domain
+            let code = err.code
+            if code == 403 || code == -12660 {
+                parts.append("HTTP 403 音频流被拦截（\(domain) \(code)）")
+            } else if domain == AVFoundationErrorDomain && (code == -11850 || code == -11828) {
+                parts.append("AVError \(code) 音频格式/容器不受支持")
+            } else if domain == NSURLErrorDomain && code == -1001 {
+                parts.append("网络超时（NSURLError -1001）")
+            } else if domain == NSURLErrorDomain && code == -1009 {
+                parts.append("无网络连接或代理不可用（NSURLError -1009）")
+            } else {
+                parts.append("\(domain) \(code): \(err.localizedDescription)")
+            }
+            current = err.userInfo[NSUnderlyingErrorKey] as? NSError
+            depth += 1
+        }
+
+        return parts.joined(separator: " → ")
     }
 
     private static func shortLabel(from full: String) -> String {
@@ -556,7 +641,6 @@ final class AudioPlayerManager: ObservableObject {
                     options: [.allowBluetoothA2DP, .allowAirPlay]
                 )
             } catch {
-                // 部分 iOS 系统对 .playback 显式传 options 返回 -50，回退默认 .playback（原生走 A2DP 与 AirPlay）
                 try session.setCategory(.playback, mode: .default, options: [])
             }
             try session.setActive(true)

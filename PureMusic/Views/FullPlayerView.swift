@@ -646,7 +646,7 @@ struct FullPlayerView: View {
             Text(message)
                 .font(.caption)
                 .foregroundStyle(.white)
-                .lineLimit(2)
+                .lineLimit(3)
             Spacer()
         }
         .padding(10)

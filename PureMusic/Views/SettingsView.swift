@@ -232,7 +232,7 @@ struct SettingsView: View {
                 Divider()
                 infoRow(title: "歌词匹配引擎", value: "LRCLIB + YTM 官方静态歌词")
                 Divider()
-                infoRow(title: "版本", value: "2.0.0 (YouTube Music 纯音轨版)")
+                infoRow(title: "版本", value: "2.1.0 (代理转发 + 多端探活版)")
             }
             .padding(14)
             .pureGlassCard(cornerRadius: 20)

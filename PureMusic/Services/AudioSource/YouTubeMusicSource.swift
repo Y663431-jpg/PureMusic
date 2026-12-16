@@ -2,9 +2,11 @@ import Foundation
 
 /// 直连 YouTube Music 官方 InnerTube 接口的纯音轨音源。
 /// - 搜索：WEB_REMIX（hl=zh-CN, gl=US），默认携带官方 Songs 过滤参数，优先返回官方纯音频与 1080x1080 高清专辑封面。
-/// - 播放解析：优先使用 IOS 客户端上下文，未拿到有效 audio/mp4 直链时自动回退 ANDROID_VR，
-///   严格筛选 iOS AVPlayer 原生支持的 audio/mp4（itag 141 256K > itag 140 128K 母带 > 其余最高码率 audio/mp4），
-///   绝不选择 audio/webm / opus，并保留 IOS 原生 hlsManifestUrl 作为最终兜底。
+/// - 播放解析（多客户端顺序回退 + 播放前 Range 探活）：
+///   1) ANDROID_VR (1.62.27, Android 12L)：优先提取最高码率 audio/mp4（itag 141 > itag 140 > bitrate>=96k）
+///   2) IOS (20.10.4)：优先原生 streamingData.hlsManifestUrl（HLS 音频），其次尝试高码率 audio/mp4
+///   3) TVHTML5_SIMPLY_EMBEDDED_PLAYER 与 MWEB 兜底
+/// - 所有候选在交给 AVPlayer 前必须通过 Range: bytes=0-1023（或 HLS M3U8）探活收到 HTTP 200/206，403 自动跳过。
 final class YouTubeMusicSource: AudioSourceProtocol, @unchecked Sendable {
     let id = "ytmusic"
     let name = "YouTube Music 官方纯音轨"
@@ -14,12 +16,15 @@ final class YouTubeMusicSource: AudioSourceProtocol, @unchecked Sendable {
     // MARK: - InnerTube Client Constants
 
     static let webUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    static let androidVRUserAgent = "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
     static let iosUserAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
-    static let androidVRUserAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+    static let tvEmbeddedUserAgent = "Mozilla/5.0 (PlayStation; PlayStation 5/2.26) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.0 Safari/605.1.15"
+    static let mwebUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
 
     private static let webRemixClientVersion = "1.20250101.01.00"
+    private static let androidVRClientVersion = "1.62.27"
     private static let iosClientVersion = "20.10.4"
-    private static let androidVRClientVersion = "1.60.19"
+    private static let mwebClientVersion = "2.20250101.01.00"
 
     /// 官方「歌曲（Songs）」过滤参数
     private static let songsFilterParamsEncoded = "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D"
@@ -27,8 +32,8 @@ final class YouTubeMusicSource: AudioSourceProtocol, @unchecked Sendable {
 
     init() {
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 18
-        config.timeoutIntervalForResource = 35
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 30
         self.session = URLSession(configuration: config)
     }
 
@@ -44,7 +49,6 @@ final class YouTubeMusicSource: AudioSourceProtocol, @unchecked Sendable {
             throw AudioSourceError.emptyKeyword
         }
 
-        // 第一页直接按官方 Songs 参数检索；若 url-encoded params 未命中则自动用 raw params 重试一次
         if scope == .songs {
             let primaryTracks = try await performSearchRequest(
                 keyword: trimmed,
@@ -62,7 +66,6 @@ final class YouTubeMusicSource: AudioSourceProtocol, @unchecked Sendable {
             }
         }
 
-        // 综合模式或 Songs 兜底
         return try await performSearchRequest(keyword: trimmed, params: nil)
     }
 
@@ -112,78 +115,144 @@ final class YouTubeMusicSource: AudioSourceProtocol, @unchecked Sendable {
         return parseSearchTracks(from: root)
     }
 
-    // MARK: - Resolve Audio Stream (IOS -> ANDROID_VR -> HLS Fallback)
+    // MARK: - Resolve Audio Stream (Multi-Client Fallback + Live Range Probe)
 
     func resolveStream(for track: Track) async throws -> ResolvedAudioStream {
-        var allCandidates: [AudioStreamCandidate] = []
-        var hlsFallbackCandidate: AudioStreamCandidate?
-        var lastReason: String?
+        // 严格顺序：1) ANDROID_VR -> 2) IOS (HLS 优先) -> 3) TVHTML5_SIMPLY_EMBEDDED_PLAYER -> 4) MWEB
+        let clientOrder: [InnerTubePlayerClient] = [
+            .androidVR,
+            .ios,
+            .tvEmbedded,
+            .mweb
+        ]
 
-        // 1. 优先使用 IOS 客户端上下文
-        do {
-            let iosResult = try await fetchPlayerResponse(videoId: track.videoId, client: .ios)
-            allCandidates.append(contentsOf: iosResult.mp4Candidates)
-            if let hls = iosResult.hlsCandidate {
-                hlsFallbackCandidate = hls
-            }
-            if let reason = iosResult.unplayableReason {
-                lastReason = reason
-            }
-        } catch {
-            lastReason = error.localizedDescription
-        }
+        var diagnosticLogs: [String] = []
+        var verifiedCandidates: [AudioStreamCandidate] = []
+        var seenURLs = Set<String>()
 
-        // 2. 若 IOS 未拿到有效 audio/mp4 直链（或无 141/140 直链），自动回退 ANDROID_VR 客户端获取无签名加密直链
-        let hasDirectMP4 = !allCandidates.isEmpty
-        if !hasDirectMP4 {
+        for client in clientOrder {
             do {
-                let vrResult = try await fetchPlayerResponse(videoId: track.videoId, client: .androidVR)
-                allCandidates.append(contentsOf: vrResult.mp4Candidates)
-                if hlsFallbackCandidate == nil, let hls = vrResult.hlsCandidate {
-                    hlsFallbackCandidate = hls
+                let fetched = try await fetchPlayerResponse(videoId: track.videoId, client: client)
+
+                // 按当前客户端的策略组装待探活队列：
+                // - IOS 优先试原生 HLS（最契合 AVPlayer），再试高码率 audio/mp4
+                // - ANDROID_VR / TV / MWEB 优先试高码率 audio/mp4（141 > 140 > >=96K），再试 HLS
+                var probeList: [AudioStreamCandidate] = []
+                if client == .ios {
+                    if let hls = fetched.hlsCandidate {
+                        probeList.append(hls)
+                    }
+                    probeList.append(contentsOf: fetched.mp4Candidates)
+                } else {
+                    probeList.append(contentsOf: fetched.mp4Candidates)
+                    if let hls = fetched.hlsCandidate {
+                        probeList.append(hls)
+                    }
                 }
-                if let reason = vrResult.unplayableReason {
-                    lastReason = reason
+
+                if probeList.isEmpty {
+                    let reason = fetched.unplayableReason ?? "无可用 audio/mp4 或 HLS 流"
+                    diagnosticLogs.append("\(client.displayName): \(reason)")
+                    continue
+                }
+
+                for candidate in probeList {
+                    guard seenURLs.insert(candidate.url.absoluteString).inserted else { continue }
+
+                    let probeResult = await probeStream(candidate)
+                    switch probeResult {
+                    case .success:
+                        verifiedCandidates.append(candidate)
+                    case .failure(let reason):
+                        diagnosticLogs.append("\(client.displayName)[\(candidate.shortQualityLabel)]: \(reason)")
+                    }
+
+                    // 拿到第一条经过探活确认可播的高质量流（或 HLS）后，再把该客户端的其它高码率轨一并附在后面供手动切换即可立即返回
+                    if !verifiedCandidates.isEmpty {
+                        var finalCandidates = verifiedCandidates
+                        for extra in probeList where !seenURLs.contains(extra.url.absoluteString) {
+                            // 仅保留非低码率或 HLS 供备选，避免把 48K 挤到前面
+                            if extra.isHLS || extra.itag == 141 || extra.itag == 140 || extra.bitrate >= 96_000 {
+                                finalCandidates.append(extra)
+                            }
+                        }
+                        let best = finalCandidates[0]
+                        return ResolvedAudioStream(
+                            url: best.url,
+                            headers: best.headers,
+                            qualityLabel: best.qualityLabel,
+                            shortQualityLabel: best.shortQualityLabel,
+                            candidates: finalCandidates
+                        )
+                    }
                 }
             } catch {
-                lastReason = error.localizedDescription
+                diagnosticLogs.append("\(client.displayName): \(error.localizedDescription)")
             }
         }
 
-        // 3. 按严格音质优先级排序所有 audio/mp4 直链（141 256K > 140 128K 母带 > bitrate 降序）
-        allCandidates.sort { lhs, rhs in
-            let lRank = Self.itagPriority(lhs.itag)
-            let rRank = Self.itagPriority(rhs.itag)
-            if lRank != rRank { return lRank > rRank }
-            return lhs.bitrate > rhs.bitrate
-        }
-
-        // 4. 去重同 itag/url，并将 IOS 原生 HLS 作为末尾自动兜底（若直链 403/失败会自动切换）
-        var deduped: [AudioStreamCandidate] = []
-        var seenURLs = Set<String>()
-        for item in allCandidates {
-            if seenURLs.insert(item.url.absoluteString).inserted {
-                deduped.append(item)
-            }
-        }
-        if let hls = hlsFallbackCandidate, seenURLs.insert(hls.url.absoluteString).inserted {
-            deduped.append(hls)
-        }
-
-        guard let best = deduped.first else {
-            if let lastReason, !lastReason.isEmpty {
-                throw AudioSourceError.apiError(lastReason)
-            }
+        let summary = diagnosticLogs.prefix(3).joined(separator: "；")
+        if summary.isEmpty {
             throw AudioSourceError.streamNotFound
         }
+        throw AudioSourceError.apiError("所有客户端探活失败（\(summary)）")
+    }
 
-        return ResolvedAudioStream(
-            url: best.url,
-            headers: best.headers,
-            qualityLabel: best.qualityLabel,
-            shortQualityLabel: best.shortQualityLabel,
-            candidates: deduped
-        )
+    // MARK: - Live Range / HLS Probe (Only HTTP 200 or 206 Passes)
+
+    private enum ProbeOutcome {
+        case success
+        case failure(String)
+    }
+
+    private func probeStream(_ candidate: AudioStreamCandidate) async -> ProbeOutcome {
+        var request = URLRequest(url: candidate.url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 8
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        for (key, value) in candidate.headers {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+
+        if !candidate.isHLS {
+            request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+        }
+
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                return .failure("非 HTTP 响应")
+            }
+
+            if http.statusCode == 403 {
+                return .failure("HTTP 403 音频流被拦截")
+            }
+
+            guard http.statusCode == 200 || http.statusCode == 206 else {
+                return .failure("HTTP \(http.statusCode)")
+            }
+
+            if candidate.isHLS {
+                let text = String(data: data.prefix(256), encoding: .utf8) ?? ""
+                guard text.contains("#EXTM3U") else {
+                    return .failure("HLS 内容非有效 M3U8")
+                }
+                return .success
+            } else {
+                let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+                if contentType.contains("text/html") {
+                    return .failure("返回了 HTML 拦截页")
+                }
+                guard !data.isEmpty else {
+                    return .failure("探活返回空数据")
+                }
+                return .success
+            }
+        } catch let urlError as URLError {
+            return .failure("网络错误(\(urlError.code.rawValue)): \(urlError.localizedDescription)")
+        } catch {
+            return .failure(error.localizedDescription)
+        }
     }
 
     // MARK: - Static Lyrics Fallback (YouTube Music /next + /browse)
@@ -273,54 +342,96 @@ final class YouTubeMusicSource: AudioSourceProtocol, @unchecked Sendable {
     // MARK: - Player Client Implementation
 
     private enum InnerTubePlayerClient {
-        case ios
         case androidVR
+        case ios
+        case tvEmbedded
+        case mweb
+
+        var displayName: String {
+            switch self {
+            case .androidVR: return "ANDROID_VR"
+            case .ios: return "IOS"
+            case .tvEmbedded: return "TV_EMBED"
+            case .mweb: return "MWEB"
+            }
+        }
 
         var userAgent: String {
             switch self {
-            case .ios: return YouTubeMusicSource.iosUserAgent
             case .androidVR: return YouTubeMusicSource.androidVRUserAgent
+            case .ios: return YouTubeMusicSource.iosUserAgent
+            case .tvEmbedded: return YouTubeMusicSource.tvEmbeddedUserAgent
+            case .mweb: return YouTubeMusicSource.mwebUserAgent
             }
         }
 
         var clientNameHeader: String {
             switch self {
-            case .ios: return "5"
             case .androidVR: return "28"
+            case .ios: return "5"
+            case .tvEmbedded: return "85"
+            case .mweb: return "2"
             }
         }
 
         var clientVersion: String {
             switch self {
-            case .ios: return YouTubeMusicSource.iosClientVersion
             case .androidVR: return YouTubeMusicSource.androidVRClientVersion
+            case .ios: return YouTubeMusicSource.iosClientVersion
+            case .tvEmbedded: return "2.0"
+            case .mweb: return YouTubeMusicSource.mwebClientVersion
             }
         }
 
-        var clientContext: [String: Any] {
+        func buildContext() -> [String: Any] {
             switch self {
-            case .ios:
-                return [
-                    "clientName": "IOS",
-                    "clientVersion": YouTubeMusicSource.iosClientVersion,
-                    "deviceMake": "Apple",
-                    "deviceModel": "iPhone16,2",
-                    "osName": "iPhone",
-                    "osVersion": "18.3.2.22D82",
-                    "hl": "zh-CN",
-                    "gl": "US"
-                ]
             case .androidVR:
                 return [
-                    "clientName": "ANDROID_VR",
-                    "clientVersion": YouTubeMusicSource.androidVRClientVersion,
-                    "deviceMake": "Oculus",
-                    "deviceModel": "Quest 3",
-                    "osName": "Android",
-                    "osVersion": "12L",
-                    "androidSdkVersion": 32,
-                    "hl": "zh-CN",
-                    "gl": "US"
+                    "client": [
+                        "clientName": "ANDROID_VR",
+                        "clientVersion": YouTubeMusicSource.androidVRClientVersion,
+                        "deviceMake": "Oculus",
+                        "deviceModel": "Quest 3",
+                        "osName": "Android",
+                        "osVersion": "12L",
+                        "androidSdkVersion": 32,
+                        "hl": "zh-CN",
+                        "gl": "US"
+                    ]
+                ]
+            case .ios:
+                return [
+                    "client": [
+                        "clientName": "IOS",
+                        "clientVersion": YouTubeMusicSource.iosClientVersion,
+                        "deviceMake": "Apple",
+                        "deviceModel": "iPhone16,2",
+                        "osName": "iPhone",
+                        "osVersion": "18.3.2.22D82",
+                        "hl": "zh-CN",
+                        "gl": "US"
+                    ]
+                ]
+            case .tvEmbedded:
+                return [
+                    "client": [
+                        "clientName": "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+                        "clientVersion": "2.0",
+                        "hl": "zh-CN",
+                        "gl": "US"
+                    ],
+                    "thirdParty": [
+                        "embedUrl": "https://www.youtube.com"
+                    ]
+                ]
+            case .mweb:
+                return [
+                    "client": [
+                        "clientName": "MWEB",
+                        "clientVersion": YouTubeMusicSource.mwebClientVersion,
+                        "hl": "zh-CN",
+                        "gl": "US"
+                    ]
                 ]
             }
         }
@@ -341,9 +452,7 @@ final class YouTubeMusicSource: AudioSourceProtocol, @unchecked Sendable {
         }
 
         let body: [String: Any] = [
-            "context": [
-                "client": client.clientContext
-            ],
+            "context": client.buildContext(),
             "videoId": videoId,
             "contentCheckOk": true,
             "racyCheckOk": true
@@ -375,11 +484,11 @@ final class YouTubeMusicSource: AudioSourceProtocol, @unchecked Sendable {
         let reason = playabilityStatus?["reason"] as? String
 
         let headers = ["User-Agent": client.userAgent]
-        var mp4Candidates: [AudioStreamCandidate] = []
+        var highQualityMP4: [AudioStreamCandidate] = []
+        var lowQualityFallbackMP4: [AudioStreamCandidate] = []
         var hlsCandidate: AudioStreamCandidate?
 
         if let streamingData = root["streamingData"] as? [String: Any] {
-            // 1. 解析 adaptiveFormats 中的 audio/mp4 高码率轨（严格排除 webm / opus）
             if let adaptiveFormats = streamingData["adaptiveFormats"] as? [[String: Any]] {
                 for fmt in adaptiveFormats {
                     guard let urlString = fmt["url"] as? String,
@@ -389,31 +498,42 @@ final class YouTubeMusicSource: AudioSourceProtocol, @unchecked Sendable {
                     else { continue }
 
                     let lowerMime = mimeType.lowercased()
-                    // 严禁 webm 或 opus（iOS AVPlayer 原生不支持）
+                    // 只保留 audio/mp4，绝对排除 audio/webm / opus
                     guard lowerMime.contains("audio/mp4"),
                           !lowerMime.contains("webm"),
                           !lowerMime.contains("opus")
                     else { continue }
 
+                    // 跳过自动配音音轨，保留原声轨
+                    if let audioTrack = fmt["audioTrack"] as? [String: Any],
+                       let isAutoDubbed = audioTrack["isAutoDubbed"] as? Bool,
+                       isAutoDubbed {
+                        continue
+                    }
+
                     let itag = fmt["itag"] as? Int ?? 0
                     let bitrate = (fmt["averageBitrate"] as? Int) ?? (fmt["bitrate"] as? Int) ?? 0
                     let (label, shortLabel) = Self.qualityLabels(forItag: itag, bitrate: bitrate)
 
-                    mp4Candidates.append(
-                        AudioStreamCandidate(
-                            url: streamURL,
-                            headers: headers,
-                            qualityLabel: label,
-                            shortQualityLabel: shortLabel,
-                            bitrate: bitrate,
-                            itag: itag,
-                            isHLS: false
-                        )
+                    let candidate = AudioStreamCandidate(
+                        url: streamURL,
+                        headers: headers,
+                        qualityLabel: label,
+                        shortQualityLabel: shortLabel,
+                        bitrate: bitrate,
+                        itag: itag,
+                        isHLS: false
                     )
+
+                    // 严格区分高码率轨（141 / 140 / bitrate >= 96000）与低码率兜底轨（139 或 < 96000）
+                    if itag == 141 || itag == 140 || (itag != 139 && bitrate >= 96_000) {
+                        highQualityMP4.append(candidate)
+                    } else {
+                        lowQualityFallbackMP4.append(candidate)
+                    }
                 }
             }
 
-            // 2. 提取原生 HLS Manifest 作为兜底
             if let hlsURLString = streamingData["hlsManifestUrl"] as? String,
                !hlsURLString.isEmpty,
                let hlsURL = URL(string: hlsURLString) {
@@ -429,20 +549,31 @@ final class YouTubeMusicSource: AudioSourceProtocol, @unchecked Sendable {
             }
         }
 
-        let unplayable = (status != "OK" && mp4Candidates.isEmpty && hlsCandidate == nil) ? reason : nil
+        // 严格排序：itag 141 (256K) > itag 140 (128K 母带) > 其余 bitrate>=96k 按 bitrate 降序
+        highQualityMP4.sort { lhs, rhs in
+            let lRank = Self.highQualityRank(lhs)
+            let rRank = Self.highQualityRank(rhs)
+            if lRank != rRank { return lRank > rRank }
+            return lhs.bitrate > rhs.bitrate
+        }
+        lowQualityFallbackMP4.sort { $0.bitrate > $1.bitrate }
+
+        // 只有高码率 audio/mp4 全都不存在时，才允许降级选 itag 139 / 低码率
+        let selectedMP4 = highQualityMP4.isEmpty ? lowQualityFallbackMP4 : highQualityMP4
+
+        let unplayable = (status != "OK" && selectedMP4.isEmpty && hlsCandidate == nil) ? (reason ?? "status=\(status)") : nil
         return PlayerFetchResult(
-            mp4Candidates: mp4Candidates,
+            mp4Candidates: selectedMP4,
             hlsCandidate: hlsCandidate,
             unplayableReason: unplayable
         )
     }
 
-    private static func itagPriority(_ itag: Int) -> Int {
-        switch itag {
+    private static func highQualityRank(_ candidate: AudioStreamCandidate) -> Int {
+        switch candidate.itag {
         case 141: return 300 // 256K AAC
         case 140: return 200 // 128K M4A 官方母带
-        case 139: return 50  // 48K 低码率 M4A
-        default: return 100  // 其他 audio/mp4 轨按 bitrate 排
+        default: return 100  // 其余 bitrate >= 96000 的 audio/mp4
         }
     }
 
@@ -452,8 +583,10 @@ final class YouTubeMusicSource: AudioSourceProtocol, @unchecked Sendable {
             return ("256K AAC", "256K")
         case 140:
             return ("128K M4A 母带", "128K")
+        case 139:
+            return ("48K M4A", "48K")
         default:
-            let kbps = max(64, Int((Double(bitrate) / 1000.0).rounded()))
+            let kbps = max(48, Int((Double(bitrate) / 1000.0).rounded()))
             return ("\(kbps)K M4A", "\(kbps)K")
         }
     }
@@ -523,7 +656,6 @@ final class YouTubeMusicSource: AudioSourceProtocol, @unchecked Sendable {
                     continue
                 }
 
-                // 跳过播放次数文案（如 "123万次播放" / "5M plays"）
                 let lower = rawText.lowercased()
                 if lower.contains("plays") || lower.contains("views") || lower.contains("次播放") || lower.contains("次观看") {
                     continue
@@ -549,7 +681,6 @@ final class YouTubeMusicSource: AudioSourceProtocol, @unchecked Sendable {
             }
         }
 
-        // 若副标题未含时长，尝试从 fixedColumns 提取
         if duration == 0, let fixedColumns = renderer["fixedColumns"] as? [[String: Any]] {
             for col in fixedColumns {
                 if let textDict = (col["musicResponsiveListItemFixedColumnRenderer"] as? [String: Any])?["text"] as? [String: Any],
@@ -636,7 +767,6 @@ final class YouTubeMusicSource: AudioSourceProtocol, @unchecked Sendable {
         return url
     }
 
-    /// 将封面尺寸参数（如 =w60-h60、=w120-h120-l90-rj）统一升级为 =w1080-h1080-l90-rj 获取高清 1:1 专辑图
     static func upgradeCoverURLTo1080(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
