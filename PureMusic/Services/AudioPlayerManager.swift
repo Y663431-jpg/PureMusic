@@ -20,6 +20,7 @@ final class AudioPlayerManager: ObservableObject {
 
     @Published private(set) var currentQualityLabel: String = "解析中..."
     @Published private(set) var currentShortQualityLabel: String = "音质"
+    @Published private(set) var currentSourceName: String = ""
     @Published private(set) var availableCandidates: [AudioStreamCandidate] = []
     @Published private(set) var activeCandidateID: String?
 
@@ -110,6 +111,33 @@ final class AudioPlayerManager: ObservableObject {
         HapticManager.shared.selection()
     }
 
+    /// 切换全局首选音质后，如当前正在在线播放，立即按新偏好重新解析并无缝续播
+    func reloadCurrentTrackForPreferredQuality() {
+        guard let track = currentTrack, !isPlayingFromCache else { return }
+        let resumeTime = currentTime
+        let shouldPlay = isPlaying
+
+        switchTask?.cancel()
+        isLoading = true
+        errorMessage = nil
+
+        switchTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let source = AudioSourceManager.shared.source(for: track.sourceID)
+                let preferred = AudioSourceManager.shared.preferredQuality
+                let stream = try await source.resolveStream(for: track, preferredQuality: preferred)
+                guard !Task.isCancelled else { return }
+                self.availableCandidates = stream.candidates
+                await self.playCandidates(stream.candidates, seekToAfterReady: resumeTime, autoPlay: shouldPlay)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.isLoading = false
+                self.errorMessage = Self.formatDetailedError(error: error, item: nil)
+            }
+        }
+    }
+
     func appendToQueue(_ track: Track) {
         if !queue.contains(where: { $0.id == track.id }) {
             queue.append(track)
@@ -171,6 +199,7 @@ final class AudioPlayerManager: ObservableObject {
         activeCandidateID = nil
         currentQualityLabel = "未播放"
         currentShortQualityLabel = "音质"
+        currentSourceName = ""
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
@@ -300,8 +329,9 @@ final class AudioPlayerManager: ObservableObject {
         currentLyricIndex = 0
         availableCandidates = []
         activeCandidateID = nil
-        currentQualityLabel = "探测高码率..."
+        currentQualityLabel = "探测高音质..."
         currentShortQualityLabel = "探测中"
+        currentSourceName = track.platformDisplayName
 
         LibraryStore.shared.recordPlayed(track)
         configureAudioSession()
@@ -312,22 +342,24 @@ final class AudioPlayerManager: ObservableObject {
         loadTask = Task { [weak self] in
             guard let self else { return }
 
-            // 1. 优先读取本地离线缓存（Documents/AudioCache/*.m4a），离线无代理也可秒播
+            // 1. 优先读取本地离线缓存（Documents/AudioCache/*.flac / .mp3 / .m4a）
             if let localURL = AudioCacheManager.shared.localFileURL(for: track) {
                 guard !Task.isCancelled else { return }
                 self.isPlayingFromCache = true
                 let cachedQuality = AudioCacheManager.shared.cachedQualityLabel(for: track)
-                self.currentQualityLabel = cachedQuality ?? "离线 M4A"
+                self.currentQualityLabel = cachedQuality ?? "离线高音质"
                 self.currentShortQualityLabel = Self.shortLabel(from: self.currentQualityLabel)
+                self.currentSourceName = "本地缓存"
                 let item = AVPlayerItem(url: localURL)
                 self.attachLocalItem(item)
                 return
             }
 
-            // 2. 多客户端顺序回退 + Range 探活后获取可播高码率流
+            // 2. 在线多平台聚合解析（FLAC 无损 > 320K MP3 > 128K + 跨平台故障转移）
             do {
                 let source = AudioSourceManager.shared.source(for: track.sourceID)
-                let stream = try await source.resolveStream(for: track)
+                let preferred = AudioSourceManager.shared.preferredQuality
+                let stream = try await source.resolveStream(for: track, preferredQuality: preferred)
                 guard !Task.isCancelled else { return }
 
                 self.availableCandidates = stream.candidates
@@ -348,20 +380,16 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
-    /// 构造播放项：
-    /// - 普通 .m4a 直链优先经由本地 NWListener HTTP 代理（127.0.0.1:<port>/stream/<token>.m4a）透传 User-Agent 与 Range，
-    ///   规避 iOS AVPlayer 直连 googlevideo.com 的 AVURLAssetHTTPHeaderFieldsKey 限制与 -11800 错误；
-    /// - HLS (.m3u8) 直接交由 AVURLAsset 原生播放。
+    /// 经由本地 NWListener HTTP 代理转发音频流：
+    /// 自动规范 Content-Type（audio/flac、audio/mpeg、audio/mp4）、文件后缀与 Range 透传，并兼容 301/302 重定向与 Referer/UA 注入。
     private func makePlayerItem(for candidate: AudioStreamCandidate) async -> AVPlayerItem {
-        if !candidate.isHLS {
-            if let localProxyURL = await LocalAudioProxyServer.shared.registerStream(
-                remoteURL: candidate.url,
-                headers: candidate.headers,
-                fileExtension: "m4a",
-                contentType: "audio/mp4"
-            ) {
-                return AVPlayerItem(url: localProxyURL)
-            }
+        if let localProxyURL = await LocalAudioProxyServer.shared.registerStream(
+            remoteURL: candidate.url,
+            headers: candidate.headers,
+            fileExtension: candidate.fileExtension,
+            contentType: candidate.contentType
+        ) {
+            return AVPlayerItem(url: localProxyURL)
         }
 
         let options: [String: Any] = candidate.headers.isEmpty
@@ -391,7 +419,7 @@ final class AudioPlayerManager: ObservableObject {
             currentQualityLabel = "播放失败"
             currentShortQualityLabel = "失败"
             if errorMessage == nil {
-                errorMessage = "当前曲目的所有候选音频流均播放失败"
+                errorMessage = "所有候选高音质流均播放失败"
             }
             return
         }
@@ -400,6 +428,7 @@ final class AudioPlayerManager: ObservableObject {
         activeCandidateID = current.id
         currentQualityLabel = current.qualityLabel
         currentShortQualityLabel = current.shortQualityLabel
+        currentSourceName = current.sourceName
 
         let item = await makePlayerItem(for: current)
         guard !Task.isCancelled else { return }
@@ -516,10 +545,9 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
-    // MARK: - Detailed Error Diagnostics (Never Show Generic "未知错误")
+    // MARK: - Detailed Error Diagnostics
 
     private static func formatDetailedError(error: Error?, item: AVPlayerItem?) -> String {
-        // 1. 优先提取 AVPlayerItemErrorLog 里的真实 HTTP 状态码（如 403 / 410 / 502）
         if let lastEvent = item?.errorLog()?.events.last {
             let status = lastEvent.errorStatusCode
             let domain = lastEvent.errorDomain
@@ -536,7 +564,7 @@ final class AudioPlayerManager: ObservableObject {
         }
 
         guard let error else {
-            return "播放器未能初始化音频流（无错误对象）"
+            return "播放器未能初始化音频流"
         }
 
         if let sourceErr = error as? AudioSourceError {
@@ -545,8 +573,6 @@ final class AudioPlayerManager: ObservableObject {
 
         let nsError = error as NSError
         var parts: [String] = []
-
-        // 递归提取底层 underlyingError（AVError -11800 的真正原因都在 underlyingError 里）
         var current: NSError? = nsError
         var depth = 0
         while let err = current, depth < 4 {
@@ -559,23 +585,22 @@ final class AudioPlayerManager: ObservableObject {
             } else if domain == NSURLErrorDomain && code == -1001 {
                 parts.append("网络超时（NSURLError -1001）")
             } else if domain == NSURLErrorDomain && code == -1009 {
-                parts.append("无网络连接或代理不可用（NSURLError -1009）")
+                parts.append("无网络连接（NSURLError -1009）")
             } else {
                 parts.append("\(domain) \(code): \(err.localizedDescription)")
             }
             current = err.userInfo[NSUnderlyingErrorKey] as? NSError
             depth += 1
         }
-
         return parts.joined(separator: " → ")
     }
 
     private static func shortLabel(from full: String) -> String {
-        if full.contains("256K") { return "256K" }
+        if full.contains("FLAC") || full.contains("无损") { return "FLAC" }
+        if full.contains("320K") { return "320K" }
+        if full.contains("192K") { return "192K" }
         if full.contains("128K") { return "128K" }
-        if full.contains("HLS") { return "HLS" }
-        if full.contains("M4A") || full.contains("AAC") { return "M4A" }
-        return "音质"
+        return "高音质"
     }
 
     // MARK: - Periodic Progress & Lyrics Sync
@@ -633,7 +658,6 @@ final class AudioPlayerManager: ObservableObject {
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
         do {
-            // 固定为高音质 A2DP + AirPlay，严禁包含 .allowBluetooth（避免蓝牙耳机掉入低音质通话模式）
             do {
                 try session.setCategory(
                     .playback,
@@ -780,7 +804,7 @@ final class AudioPlayerManager: ObservableObject {
 
         artworkTask = Task { [weak self] in
             var request = URLRequest(url: url)
-            request.setValue(YouTubeMusicSource.webUserAgent, forHTTPHeaderField: "User-Agent")
+            request.setValue(DomesticMusicAggregatorSource.browserUserAgent, forHTTPHeaderField: "User-Agent")
 
             guard let (data, _) = try? await URLSession.shared.data(for: request),
                   let image = UIImage(data: data),

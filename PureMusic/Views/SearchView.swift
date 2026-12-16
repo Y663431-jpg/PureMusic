@@ -9,16 +9,19 @@ struct SearchView: View {
     @EnvironmentObject private var sourceManager: AudioSourceManager
 
     @State private var keyword = ""
-    @State private var searchScope: SearchScope = .songs
+    @State private var searchChannel: SearchChannel = .aggregated
     @State private var results: [Track] = []
+    @State private var currentPage = 1
     @State private var isSearching = false
+    @State private var isLoadingMore = false
+    @State private var hasMore = false
     @State private var errorMessage: String?
     @State private var trackForPlaylist: Track?
     @FocusState private var isInputFocused: Bool
 
     private let hotKeywords = [
-        "周杰伦", "林俊杰", "陈奕迅", "邓紫棋",
-        "Taylor Swift", "The Weeknd", "YOASOBI", "City Pop"
+        "雨爱 杨丞琳", "晴天 周杰伦", "林俊杰", "陈奕迅",
+        "邓紫棋", "毛不易", "告五人", "Taylor Swift"
     ]
 
     var body: some View {
@@ -29,7 +32,7 @@ struct SearchView: View {
                 ScrollView {
                     VStack(spacing: 14) {
                         searchBar
-                        scopeBar
+                        channelBar
 
                         if let errorMessage {
                             errorBanner(errorMessage)
@@ -78,7 +81,7 @@ struct SearchView: View {
                     .submitLabel(.search)
                     .focused($isInputFocused)
                     .onSubmit {
-                        performSearch()
+                        performSearch(reset: true)
                     }
 
                 if !keyword.isEmpty {
@@ -100,7 +103,7 @@ struct SearchView: View {
             if !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Button("搜索") {
                     isInputFocused = false
-                    performSearch()
+                    performSearch(reset: true)
                 }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.white)
@@ -111,17 +114,17 @@ struct SearchView: View {
         }
     }
 
-    private var scopeBar: some View {
-        Picker("搜索范围", selection: $searchScope) {
-            ForEach(SearchScope.allCases) { scope in
-                Text(scope.title).tag(scope)
+    private var channelBar: some View {
+        Picker("搜索渠道", selection: $searchChannel) {
+            ForEach(SearchChannel.allCases) { channel in
+                Text(channel.title).tag(channel)
             }
         }
         .pickerStyle(.segmented)
-        .onChange(of: searchScope) { _, _ in
+        .onChange(of: searchChannel) { _, _ in
             HapticManager.shared.selection()
             if !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !results.isEmpty {
-                performSearch()
+                performSearch(reset: true)
             }
         }
     }
@@ -133,10 +136,10 @@ struct SearchView: View {
                     .font(.title3)
                     .foregroundStyle(Color.accentColor)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("当前音源：\(sourceManager.activeSource.name)")
+                    Text("国内免代理直连 · 首选：\(sourceManager.preferredQuality.title)")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.primary)
-                    Text("直连官方纯音轨与 1080px 专辑封面 · 自动优选 256K / 128K M4A 母带")
+                    Text("酷我无损 FLAC / 320K 主备双线 + 网易云 320K 自动故障转移")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -162,7 +165,7 @@ struct SearchView: View {
                     FlowTagGrid(items: library.searchHistory) { item in
                         keyword = item
                         isInputFocused = false
-                        performSearch()
+                        performSearch(reset: true)
                     }
                 }
             }
@@ -174,7 +177,7 @@ struct SearchView: View {
                 FlowTagGrid(items: hotKeywords) { item in
                     keyword = item
                     isInputFocused = false
-                    performSearch()
+                    performSearch(reset: true)
                 }
             }
         }
@@ -184,7 +187,7 @@ struct SearchView: View {
     private var resultsSection: some View {
         LazyVStack(spacing: 10) {
             HStack {
-                Text("共找到 \(results.count) 首 · \(searchScope.title)")
+                Text("共找到 \(results.count) 首 · \(searchChannel.title)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -201,7 +204,7 @@ struct SearchView: View {
             .padding(.horizontal, 4)
 
             ForEach(results) { track in
-                let suffix = [track.album, track.duration > 0 ? track.formattedDuration : nil]
+                let suffix = [track.qualityLabel, track.album, track.duration > 0 ? track.formattedDuration : nil]
                     .compactMap { $0 }
                     .filter { !$0.isEmpty }
                     .joined(separator: " · ")
@@ -219,6 +222,27 @@ struct SearchView: View {
                     }
                 )
             }
+
+            if hasMore {
+                Button {
+                    performSearch(reset: false)
+                } label: {
+                    HStack(spacing: 8) {
+                        if isLoadingMore {
+                            ProgressView()
+                                .scaleEffect(0.85)
+                        }
+                        Text(isLoadingMore ? "加载中..." : "加载更多结果")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .pureGlassCapsule(interactive: true)
+                }
+                .buttonStyle(.plain)
+                .disabled(isLoadingMore)
+                .padding(.top, 6)
+            }
         }
     }
 
@@ -231,7 +255,7 @@ struct SearchView: View {
                 .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button("重试") {
-                performSearch()
+                performSearch(reset: true)
             }
             .font(.caption.weight(.semibold))
             .foregroundStyle(Color.accentColor)
@@ -240,28 +264,48 @@ struct SearchView: View {
         .pureGlassCard(cornerRadius: 14, tint: .orange)
     }
 
-    private func performSearch() {
+    private func performSearch(reset: Bool) {
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        isSearching = true
-        errorMessage = nil
-        library.recordSearchKeyword(trimmed)
+        if reset {
+            currentPage = 1
+            isSearching = true
+            errorMessage = nil
+            library.recordSearchKeyword(trimmed)
+        } else {
+            guard !isLoadingMore else { return }
+            isLoadingMore = true
+            currentPage += 1
+        }
 
+        let targetPage = currentPage
         let source = sourceManager.activeSource
-        let scope = searchScope
+        let channel = searchChannel
 
         Task {
             do {
-                let fetched = try await source.search(keyword: trimmed, page: 1, scope: scope)
-                results = fetched
+                let fetched = try await source.search(keyword: trimmed, page: targetPage, channel: channel)
+                if reset {
+                    results = fetched
+                } else {
+                    let existingIDs = Set(results.map(\.id))
+                    let unique = fetched.filter { !existingIDs.contains($0.id) }
+                    results.append(contentsOf: unique)
+                }
+                hasMore = fetched.count >= 15
                 isSearching = false
-                if fetched.isEmpty {
-                    errorMessage = "未搜索到匹配歌曲，请更换关键词或检查网络代理"
+                isLoadingMore = false
+                if reset && fetched.isEmpty {
+                    errorMessage = "未搜索到匹配歌曲，请更换关键词重试"
                 }
             } catch {
+                if !reset {
+                    currentPage = max(1, currentPage - 1)
+                }
                 errorMessage = error.localizedDescription
                 isSearching = false
+                isLoadingMore = false
                 HapticManager.shared.notification(.error)
             }
         }
@@ -273,7 +317,7 @@ private struct FlowTagGrid: View {
     let onTap: (String) -> Void
 
     private let columns = [
-        GridItem(.adaptive(minimum: 84), spacing: 8)
+        GridItem(.adaptive(minimum: 92), spacing: 8)
     ]
 
     var body: some View {

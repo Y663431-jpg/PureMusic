@@ -69,7 +69,7 @@ struct ArtworkView: View {
         }
 
         var request = URLRequest(url: url)
-        request.setValue(YouTubeMusicSource.webUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(DomesticMusicAggregatorSource.browserUserAgent, forHTTPHeaderField: "User-Agent")
 
         guard let (data, _) = try? await URLSession.shared.data(for: request),
               let image = UIImage(data: data)

@@ -15,6 +15,8 @@ final class AudioCacheManager: ObservableObject {
     private var taskDelegates: [String: DownloadProgressRelay] = [:]
     private var cachedIndex: [String: Track] = [:]
 
+    private static let supportedExtensions = ["flac", "mp3", "m4a", "wav"]
+
     var cacheDirectoryURL: URL {
         let documents = fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
         return documents.appendingPathComponent("AudioCache", isDirectory: true)
@@ -31,8 +33,13 @@ final class AudioCacheManager: ObservableObject {
     }
 
     func localFileURL(for track: Track) -> URL? {
-        let target = fileURL(forTrackID: track.id)
-        return fileManager.fileExists(atPath: target.path) ? target : nil
+        for ext in Self.supportedExtensions {
+            let target = fileURL(forTrackID: track.id, ext: ext)
+            if fileManager.fileExists(atPath: target.path) {
+                return target
+            }
+        }
+        return nil
     }
 
     func cachedQualityLabel(for track: Track) -> String? {
@@ -55,7 +62,8 @@ final class AudioCacheManager: ObservableObject {
         Task {
             do {
                 let source = AudioSourceManager.shared.source(for: track.sourceID)
-                let stream = try await source.resolveStream(for: track)
+                let preferred = AudioSourceManager.shared.preferredQuality
+                let stream = try await source.resolveStream(for: track, preferredQuality: preferred)
                 try await performDownload(track: track, stream: stream)
             } catch {
                 downloadProgress.removeValue(forKey: track.id)
@@ -75,8 +83,12 @@ final class AudioCacheManager: ObservableObject {
     }
 
     func deleteCache(for track: Track) {
-        let target = fileURL(forTrackID: track.id)
-        try? fileManager.removeItem(at: target)
+        for ext in Self.supportedExtensions {
+            let target = fileURL(forTrackID: track.id, ext: ext)
+            if fileManager.fileExists(atPath: target.path) {
+                try? fileManager.removeItem(at: target)
+            }
+        }
         cachedIndex.removeValue(forKey: track.id)
         persistCacheIndex()
         rebuildCachedTrackList()
@@ -124,13 +136,13 @@ final class AudioCacheManager: ObservableObject {
 
     // MARK: - Private
 
-    private func fileURL(forTrackID trackID: String) -> URL {
+    private func fileURL(forTrackID trackID: String, ext: String) -> URL {
         let safeName = trackID.replacingOccurrences(
             of: "[^A-Za-z0-9_-]",
             with: "_",
             options: .regularExpression
         )
-        return cacheDirectoryURL.appendingPathComponent("\(safeName).m4a")
+        return cacheDirectoryURL.appendingPathComponent("\(safeName).\(ext)")
     }
 
     private func ensureCacheDirectory() {
@@ -141,16 +153,11 @@ final class AudioCacheManager: ObservableObject {
 
     private func performDownload(track: Track, stream: ResolvedAudioStream) async throws {
         ensureCacheDirectory()
-        let destination = fileURL(forTrackID: track.id)
-
-        // 只下载标准直链 audio/mp4（.m4a），排除 HLS .m3u8 播放列表
-        let downloadableCandidates = stream.candidates.filter { !$0.isHLS }
-        guard !downloadableCandidates.isEmpty else {
-            throw AudioSourceError.apiError("该曲目当前仅返回 HLS 流，暂不支持离线下载为 .m4a")
-        }
 
         var lastError: Error = AudioSourceError.streamNotFound
-        for candidate in downloadableCandidates {
+        for candidate in stream.candidates {
+            let ext = Self.supportedExtensions.contains(candidate.fileExtension) ? candidate.fileExtension : "mp3"
+            let destination = fileURL(forTrackID: track.id, ext: ext)
             do {
                 let headers = candidate.headers.isEmpty ? stream.headers : candidate.headers
                 try await downloadSingleURL(
@@ -220,7 +227,7 @@ final class AudioCacheManager: ObservableObject {
 
         var validIndex: [String: Track] = [:]
         for (id, track) in decoded {
-            if fileManager.fileExists(atPath: fileURL(forTrackID: id).path) {
+            if localFileURL(for: track) != nil {
                 validIndex[id] = track
             }
         }
@@ -237,15 +244,13 @@ final class AudioCacheManager: ObservableObject {
 
     private func rebuildCachedTrackList() {
         cachedTracks = cachedIndex.values.sorted { lhs, rhs in
-            let lDate = fileModificationDate(for: lhs.id)
-            let rDate = fileModificationDate(for: rhs.id)
-            return lDate > rDate
+            fileModificationDate(for: lhs) > fileModificationDate(for: rhs)
         }
     }
 
-    private func fileModificationDate(for trackID: String) -> Date {
-        let path = fileURL(forTrackID: trackID).path
-        let attrs = try? fileManager.attributesOfItem(atPath: path)
+    private func fileModificationDate(for track: Track) -> Date {
+        guard let url = localFileURL(for: track) else { return .distantPast }
+        let attrs = try? fileManager.attributesOfItem(atPath: url.path)
         return (attrs?[.modificationDate] as? Date) ?? .distantPast
     }
 
@@ -255,7 +260,7 @@ final class AudioCacheManager: ObservableObject {
             at: cacheDirectoryURL,
             includingPropertiesForKeys: [.fileSizeKey]
         ) {
-            for file in files where file.pathExtension.lowercased() == "m4a" {
+            for file in files where Self.supportedExtensions.contains(file.pathExtension.lowercased()) {
                 let values = try? file.resourceValues(forKeys: [.fileSizeKey])
                 total += Int64(values?.fileSize ?? 0)
             }

@@ -2,7 +2,7 @@ import Foundation
 import Network
 
 /// 本地轻量 HTTP 转发代理（127.0.0.1 随机端口）。
-/// 将 AVPlayer 的 Range 请求连同上游所需 User-Agent 等 Header 实时流式转发给 googlevideo.com，
+/// 将 AVPlayer 的 Range 请求连同上游所需 User-Agent / Referer 等 Header 实时流式转发给上游音频 CDN，
 /// 彻底规避 iOS AVPlayer 对 AVURLAssetHTTPHeaderFieldsKey 的兼容性限制及 -11800 报错。
 final class LocalAudioProxyServer: @unchecked Sendable {
     static let shared = LocalAudioProxyServer()
@@ -311,13 +311,7 @@ private final class ProxyConnectionHandler: NSObject, URLSessionDataDelegate, @u
         let reasonPhrase = HTTPURLResponse.localizedString(forStatusCode: statusCode)
         var headerLines = ["HTTP/1.1 \(statusCode) \(reasonPhrase)"]
 
-        let contentType: String = {
-            if let ct = http.value(forHTTPHeaderField: "Content-Type"),
-               ct.lowercased().contains("audio") || ct.lowercased().contains("mp4") {
-                return ct
-            }
-            return targetContentType
-        }()
+        let contentType = targetContentType
         headerLines.append("Content-Type: \(contentType)")
         headerLines.append("Accept-Ranges: bytes")
 

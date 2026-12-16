@@ -7,6 +7,7 @@ struct SettingsView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var sourceManager: AudioSourceManager
+    @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var cacheManager: AudioCacheManager
     @EnvironmentObject private var haptics: HapticManager
@@ -44,6 +45,7 @@ struct SettingsView: View {
                             .pureGlassCard(cornerRadius: 14)
                         }
 
+                        audioQualitySection
                         audioSourceSection
                         backupSection
                         experienceSection
@@ -83,6 +85,32 @@ struct SettingsView: View {
 
     // MARK: - Sections
 
+    private var audioQualitySection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            sectionHeader("播放与下载首选音质", icon: "hifispeaker.2.fill")
+
+            VStack(alignment: .leading, spacing: 10) {
+                Picker("首选音质", selection: $sourceManager.preferredQuality) {
+                    ForEach(PreferredAudioQuality.allCases) { quality in
+                        Text(quality.title).tag(quality)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: sourceManager.preferredQuality) { _, newValue in
+                    HapticManager.shared.selection()
+                    feedbackMessage = "首选音质已切换为「\(newValue.title)」"
+                    player.reloadCurrentTrackForPreferredQuality()
+                }
+
+                Text("默认「无损 FLAC」优先；若单曲无无损轨会自动降级 320K 极高 MP3，并经由探活门禁自动过滤 30 秒试听片段。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(14)
+            .pureGlassCard(cornerRadius: 20)
+        }
+    }
+
     private var audioSourceSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             sectionHeader("音源与接口扩展", icon: "waveform.path.ecg")
@@ -93,9 +121,9 @@ struct SettingsView: View {
                         .font(.title3)
                         .foregroundStyle(Color.accentColor)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("默认内置音源：YouTube Music (InnerTube)")
+                        Text("默认内置：国内多平台无损聚合引擎")
                             .font(.subheadline.weight(.semibold))
-                        Text("官方纯音轨 · IOS → ANDROID_VR 自动回退 · 优先 256K / 128K M4A 母带与 HLS 兜底")
+                        Text("主源 酷我车载 FLAC/320K（mobi + nmobi 双线）· 备用 网易云 320K 完整通道，国内免代理直连")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -122,7 +150,7 @@ struct SettingsView: View {
                         .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
 
-                Text("关闭时默认直连 YouTube Music 官方纯音轨。开启自定义源后将依次请求 /search?keyword=&page= 与 /stream?id=。")
+                Text("关闭时默认使用内置多平台直连聚合引擎。开启自定义源后将请求 /search?keyword=&page= 与 /stream?id=&quality=。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -228,11 +256,11 @@ struct SettingsView: View {
             VStack(spacing: 10) {
                 infoRow(title: "本地音频缓存", value: "\(cacheManager.cachedTracks.count) 首 · \(cacheManager.formattedTotalSize)")
                 Divider()
-                infoRow(title: "主音源引擎", value: "YouTube Music InnerTube")
+                infoRow(title: "主音源引擎", value: "酷我无损 + 网易云 320K 聚合")
                 Divider()
-                infoRow(title: "歌词匹配引擎", value: "LRCLIB + YTM 官方静态歌词")
+                infoRow(title: "歌词匹配引擎", value: "酷我 / 网易云官方 + LRCLIB 兜底")
                 Divider()
-                infoRow(title: "版本", value: "2.1.0 (代理转发 + 多端探活版)")
+                infoRow(title: "版本", value: "3.0.0 (国内无损直连聚合版)")
             }
             .padding(14)
             .pureGlassCard(cornerRadius: 20)

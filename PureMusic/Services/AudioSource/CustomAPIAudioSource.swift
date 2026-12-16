@@ -4,8 +4,8 @@ import Foundation
 /// 约定接口格式：
 /// - 搜索：GET {baseURL}/search?keyword={kw}&page={page}
 ///   返回 JSON：[{ "id": "...", "title": "...", "artist": "...", "album": "...", "cover": "...", "duration": 215 }]
-/// - 播放流：GET {baseURL}/stream?id={id}
-///   返回 JSON：{ "url": "https://...", "headers": { "User-Agent": "..." }, "quality": "256K AAC" }
+/// - 播放流：GET {baseURL}/stream?id={id}&quality={lossless|high320|standard}
+///   返回 JSON：{ "url": "https://...", "headers": { "Referer": "..." }, "quality": "FLAC 无损", "format": "flac" }
 final class CustomAPIAudioSource: AudioSourceProtocol, @unchecked Sendable {
     let id = "custom_api"
     let name = "自定义音源 API"
@@ -23,9 +23,9 @@ final class CustomAPIAudioSource: AudioSourceProtocol, @unchecked Sendable {
     func search(
         keyword: String,
         page: Int = 1,
-        scope: SearchScope = .songs
+        channel: SearchChannel = .aggregated
     ) async throws -> [Track] {
-        _ = scope
+        _ = channel
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw AudioSourceError.emptyKeyword }
 
@@ -57,7 +57,7 @@ final class CustomAPIAudioSource: AudioSourceProtocol, @unchecked Sendable {
         return items.map { item in
             Track(
                 id: "custom_\(item.id)",
-                videoId: item.id,
+                songId: item.id,
                 title: item.title,
                 artist: item.artist ?? "未知歌手",
                 album: item.album,
@@ -68,10 +68,14 @@ final class CustomAPIAudioSource: AudioSourceProtocol, @unchecked Sendable {
         }
     }
 
-    func resolveStream(for track: Track) async throws -> ResolvedAudioStream {
+    func resolveStream(
+        for track: Track,
+        preferredQuality: PreferredAudioQuality = .lossless
+    ) async throws -> ResolvedAudioStream {
         var components = URLComponents(string: "\(baseURLString)/stream")
         components?.queryItems = [
-            URLQueryItem(name: "id", value: track.videoId)
+            URLQueryItem(name: "id", value: track.songId),
+            URLQueryItem(name: "quality", value: preferredQuality.rawValue)
         ]
         guard let url = components?.url else { throw AudioSourceError.invalidURL }
 
@@ -87,18 +91,42 @@ final class CustomAPIAudioSource: AudioSourceProtocol, @unchecked Sendable {
             let url: String
             let headers: [String: String]?
             let quality: String?
+            let format: String?
         }
 
         let decoded = try JSONDecoder().decode(CustomStreamResponse.self, from: data)
         guard let streamURL = URL(string: decoded.url) else {
             throw AudioSourceError.streamNotFound
         }
-        let label = decoded.quality ?? "自定义音源"
+
+        let ext = (decoded.format ?? streamURL.pathExtension).lowercased()
+        let finalExt = ["flac", "mp3", "m4a", "wav"].contains(ext) ? ext : "mp3"
+        let contentType: String = {
+            switch finalExt {
+            case "flac": return "audio/flac"
+            case "m4a": return "audio/mp4"
+            case "wav": return "audio/wav"
+            default: return "audio/mpeg"
+            }
+        }()
+
+        let label = decoded.quality ?? (finalExt == "flac" ? "FLAC 无损" : "320K MP3")
+        let candidate = AudioStreamCandidate(
+            url: streamURL,
+            headers: decoded.headers ?? [:],
+            qualityLabel: label,
+            shortQualityLabel: finalExt.uppercased(),
+            sourceName: "自定义源",
+            bitrate: finalExt == "flac" ? 1000 : 320,
+            fileExtension: finalExt,
+            contentType: contentType
+        )
         return ResolvedAudioStream(
             url: streamURL,
             headers: decoded.headers ?? [:],
             qualityLabel: label,
-            shortQualityLabel: label
+            shortQualityLabel: candidate.shortQualityLabel,
+            candidates: [candidate]
         )
     }
 }

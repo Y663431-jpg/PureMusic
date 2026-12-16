@@ -5,7 +5,13 @@ import Combine
 final class AudioSourceManager: ObservableObject {
     static let shared = AudioSourceManager()
 
-    let youtubeMusicSource = YouTubeMusicSource()
+    let domesticSource = DomesticMusicAggregatorSource()
+
+    @Published var preferredQuality: PreferredAudioQuality {
+        didSet {
+            UserDefaults.standard.set(preferredQuality.rawValue, forKey: Keys.preferredQuality)
+        }
+    }
 
     @Published var customAPIBaseURL: String {
         didSet {
@@ -20,11 +26,14 @@ final class AudioSourceManager: ObservableObject {
     }
 
     private enum Keys {
+        static let preferredQuality = "puremusic.preferredAudioQuality"
         static let customAPIBaseURL = "puremusic.customAPIBaseURL"
         static let useCustomAPI = "puremusic.useCustomAPI"
     }
 
     private init() {
+        let savedQuality = UserDefaults.standard.string(forKey: Keys.preferredQuality) ?? ""
+        self.preferredQuality = PreferredAudioQuality(rawValue: savedQuality) ?? .lossless
         self.customAPIBaseURL = UserDefaults.standard.string(forKey: Keys.customAPIBaseURL) ?? ""
         self.useCustomAPI = UserDefaults.standard.bool(forKey: Keys.useCustomAPI)
     }
@@ -33,7 +42,7 @@ final class AudioSourceManager: ObservableObject {
         if useCustomAPI, !customAPIBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return CustomAPIAudioSource(baseURLString: customAPIBaseURL)
         }
-        return youtubeMusicSource
+        return domesticSource
     }
 
     func source(for sourceID: String) -> any AudioSourceProtocol {
@@ -41,6 +50,6 @@ final class AudioSourceManager: ObservableObject {
            !customAPIBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return CustomAPIAudioSource(baseURLString: customAPIBaseURL)
         }
-        return youtubeMusicSource
+        return domesticSource
     }
 }

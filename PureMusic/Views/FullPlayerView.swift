@@ -265,11 +265,11 @@ struct FullPlayerView: View {
 
     private func qualityBadge(label: String) -> some View {
         let accent: Color = {
-            if label.contains("256K") {
+            if label.contains("FLAC") || label.contains("无损") {
                 return Color(red: 1.0, green: 0.82, blue: 0.36)
-            } else if label.contains("128K") || label.contains("离线") {
+            } else if label.contains("320K") || label.contains("离线") {
                 return Color(red: 0.42, green: 0.90, blue: 0.62)
-            } else if label.contains("HLS") {
+            } else if label.contains("192K") || label.contains("128K") {
                 return Color(red: 0.45, green: 0.78, blue: 1.0)
             }
             return Color.white.opacity(0.85)
@@ -659,6 +659,7 @@ struct FullPlayerView: View {
 private struct QualitySelectorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var player: AudioPlayerManager
+    @EnvironmentObject private var sourceManager: AudioSourceManager
 
     var body: some View {
         NavigationStack {
@@ -667,14 +668,35 @@ private struct QualitySelectorSheet: View {
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
+                        // 首选音质偏好切换（无损 FLAC / 320K 极高 / 标准）
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("首选音质偏好")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.70))
+
+                            Picker("首选音质", selection: $sourceManager.preferredQuality) {
+                                ForEach(PreferredAudioQuality.allCases) { quality in
+                                    Text(quality.title).tag(quality)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .onChange(of: sourceManager.preferredQuality) { _, _ in
+                                HapticManager.shared.selection()
+                                player.reloadCurrentTrackForPreferredQuality()
+                            }
+                        }
+                        .padding(14)
+                        .pureGlassCard(cornerRadius: 16)
+
                         HStack(spacing: 10) {
                             Image(systemName: "hifispeaker.2.fill")
                                 .foregroundStyle(Color.accentColor)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text("当前播放音质：\(player.currentQualityLabel)")
+                                Text("当前播放：\(player.currentQualityLabel)")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.white)
-                                Text("仅筛选 iOS AVPlayer 原生硬解的 audio/mp4 (M4A/AAC) 与 HLS 音轨，绝不回落 webm/opus")
+                                let srcDesc = player.currentSourceName.isEmpty ? "多平台聚合直连" : "当前线路：\(player.currentSourceName)"
+                                Text("\(srcDesc) · 免代理直连，自动故障转移")
                                     .font(.caption2)
                                     .foregroundStyle(.white.opacity(0.65))
                             }
@@ -684,7 +706,7 @@ private struct QualitySelectorSheet: View {
                         .pureGlassCard(cornerRadius: 16)
 
                         if player.isPlayingFromCache {
-                            Text("当前正在播放本地离线 .m4a 缓存文件（Documents/AudioCache），无代理亦可离线畅听。")
+                            Text("当前正在播放本地离线缓存文件（Documents/AudioCache），无网络亦可随时畅听。")
                                 .font(.caption)
                                 .foregroundStyle(.white.opacity(0.68))
                                 .padding(.horizontal, 4)
@@ -694,7 +716,7 @@ private struct QualitySelectorSheet: View {
                                 .foregroundStyle(.white.opacity(0.65))
                                 .padding(.horizontal, 4)
                         } else {
-                            Text("当前曲目可用音质轨（按优先级排序）")
+                            Text("当前曲目实测可用音质轨（点击即时切换）")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.white.opacity(0.65))
                                 .padding(.horizontal, 4)
@@ -707,16 +729,10 @@ private struct QualitySelectorSheet: View {
                                 } label: {
                                     HStack {
                                         VStack(alignment: .leading, spacing: 3) {
-                                            Text(candidate.qualityLabel)
+                                            Text("\(candidate.qualityLabel)  ·  \(candidate.sourceName)")
                                                 .font(.subheadline.weight(.semibold))
                                                 .foregroundStyle(.white)
-                                            let detail: String = {
-                                                if candidate.isHLS {
-                                                    return "iOS 原生 HLS 自适应音频流（防 403 兜底）"
-                                                }
-                                                let kbps = Int((Double(candidate.bitrate) / 1000.0).rounded())
-                                                return "\(kbps) kbps · itag \(candidate.itag) · audio/mp4"
-                                            }()
+                                            let detail = "\(candidate.fileExtension.uppercased()) · \(candidate.bitrate) kbps · \(candidate.contentType)"
                                             Text(detail)
                                                 .font(.caption2.monospacedDigit())
                                                 .foregroundStyle(.white.opacity(0.60))
@@ -737,7 +753,7 @@ private struct QualitySelectorSheet: View {
                     .padding()
                 }
             }
-            .navigationTitle("音质信息")
+            .navigationTitle("音质与音源")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

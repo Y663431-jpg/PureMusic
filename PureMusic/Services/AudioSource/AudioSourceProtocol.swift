@@ -1,15 +1,39 @@
 import Foundation
 
-enum SearchScope: String, CaseIterable, Identifiable, Sendable {
-    case songs
-    case all
+enum PreferredAudioQuality: String, CaseIterable, Identifiable, Codable, Sendable {
+    case lossless
+    case high320
+    case standard
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .songs: return "官方纯歌曲"
-        case .all: return "综合结果"
+        case .lossless: return "无损 FLAC"
+        case .high320: return "320K 极高"
+        case .standard: return "标准音质"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .lossless: return "无损"
+        case .high320: return "320K"
+        case .standard: return "标准"
+        }
+    }
+}
+
+enum SearchChannel: String, CaseIterable, Identifiable, Sendable {
+    case aggregated
+    case netease
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .aggregated: return "全网无损聚合"
+        case .netease: return "网易云 320K"
         }
     }
 }
@@ -20,27 +44,30 @@ struct AudioStreamCandidate: Identifiable, Hashable, Sendable {
     let headers: [String: String]
     let qualityLabel: String
     let shortQualityLabel: String
+    let sourceName: String
     let bitrate: Int
-    let itag: Int
-    let isHLS: Bool
+    let fileExtension: String
+    let contentType: String
 
     init(
         url: URL,
         headers: [String: String] = [:],
         qualityLabel: String,
         shortQualityLabel: String,
-        bitrate: Int = 0,
-        itag: Int = 0,
-        isHLS: Bool = false
+        sourceName: String = "聚合音源",
+        bitrate: Int = 320,
+        fileExtension: String = "mp3",
+        contentType: String = "audio/mpeg"
     ) {
-        self.id = "\(itag)_\(bitrate)_\(isHLS ? "hls" : "mp4")_\(url.absoluteString.hashValue)"
+        self.id = "\(sourceName)_\(fileExtension)_\(bitrate)_\(url.absoluteString.hashValue)"
         self.url = url
         self.headers = headers
         self.qualityLabel = qualityLabel
         self.shortQualityLabel = shortQualityLabel
+        self.sourceName = sourceName
         self.bitrate = bitrate
-        self.itag = itag
-        self.isHLS = isHLS
+        self.fileExtension = fileExtension
+        self.contentType = contentType
     }
 }
 
@@ -54,8 +81,8 @@ struct ResolvedAudioStream: Hashable, Sendable {
     init(
         url: URL,
         headers: [String: String] = [:],
-        qualityLabel: String = "标准音频",
-        shortQualityLabel: String = "标准",
+        qualityLabel: String = "320K MP3",
+        shortQualityLabel: String = "320K",
         candidates: [AudioStreamCandidate] = []
     ) {
         self.url = url
@@ -95,11 +122,11 @@ enum AudioSourceError: LocalizedError {
         case .invalidResponse:
             return "服务器返回了无效响应"
         case .httpError(let code):
-            return "网络请求失败（HTTP \(code)），请检查网络连接或代理"
+            return "网络请求失败（HTTP \(code)）"
         case .apiError(let message):
-            return "音源接口返回异常：\(message)"
+            return "音源解析失败：\(message)"
         case .streamNotFound:
-            return "未获取到 iOS 可播放的音频流，请稍后重试或切换代理节点"
+            return "未获取到可用的高音质完整音频流，请切换歌曲或稍后重试"
         case .decodingFailed(let detail):
             return "数据解析失败：\(detail)"
         }
@@ -109,12 +136,12 @@ enum AudioSourceError: LocalizedError {
 protocol AudioSourceProtocol: Sendable {
     var id: String { get }
     var name: String { get }
-    func search(keyword: String, page: Int, scope: SearchScope) async throws -> [Track]
-    func resolveStream(for track: Track) async throws -> ResolvedAudioStream
+    func search(keyword: String, page: Int, channel: SearchChannel) async throws -> [Track]
+    func resolveStream(for track: Track, preferredQuality: PreferredAudioQuality) async throws -> ResolvedAudioStream
 }
 
 extension AudioSourceProtocol {
     func search(keyword: String, page: Int) async throws -> [Track] {
-        try await search(keyword: keyword, page: page, scope: .songs)
+        try await search(keyword: keyword, page: page, channel: .aggregated)
     }
 }
