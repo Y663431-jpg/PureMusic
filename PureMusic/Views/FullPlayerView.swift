@@ -88,7 +88,10 @@ struct FullPlayerView: View {
         }
         .preferredColorScheme(.dark)
         .onChange(of: player.currentTrack?.id) { _, _ in
-            if isDraggingSlider { isDraggingSlider = false }
+            if isDraggingSlider {
+                isDraggingSlider = false
+                player.cancelManualSeek()
+            }
         }
         .toolbarColorScheme(.dark, for: .navigationBar)
         .sheet(isPresented: $showQueueSheet) {
@@ -294,19 +297,23 @@ struct FullPlayerView: View {
         return VStack(spacing: 6) {
             Slider(
                 value: Binding(
-                    get: { min(displayedTime, maxDuration) },
+                    get: { min(max(0, displayedTime), maxDuration) },
                     set: { newValue in
-                        dragSliderTime = newValue
+                        dragSliderTime = min(max(0, newValue), maxDuration)
                     }
                 ),
                 in: 0...maxDuration,
                 onEditingChanged: { editing in
-                    if editing { dragSliderTime = player.currentTime }
-                    isDraggingSlider = editing
                     if editing {
+                        if !isDraggingSlider {
+                            dragSliderTime = player.currentTime
+                        }
+                        isDraggingSlider = true
                         player.beginManualSeek()
                     } else {
-                        player.seek(to: dragSliderTime)
+                        let targetTime = dragSliderTime
+                        isDraggingSlider = false
+                        player.seek(to: targetTime)
                     }
                 }
             )
@@ -432,6 +439,7 @@ private struct RoutePicker: UIViewRepresentable {
         let picker = AVRoutePickerView()
         picker.tintColor = .white.withAlphaComponent(0.85)
         picker.activeTintColor = .systemBlue
+        picker.prioritizesVideoDevices = false
         return picker
     }
 

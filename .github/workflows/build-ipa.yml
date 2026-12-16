@@ -15,20 +15,35 @@ on:
 jobs:
   build-ipa:
     name: Build PureMusic Unsigned IPA
-    runs-on: ${{ inputs.alternate_runner && 'macos-15' || 'macos-latest' }}
+    runs-on: macos-15
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Use iOS 26 SDK on the alternate runner
-        if: inputs.alternate_runner
-        run: echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
+      - name: Select Xcode 26.3 for iOS 26 Liquid Glass SDK
+        run: |
+          if [ -d "/Applications/Xcode_26.3.app/Contents/Developer" ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
+          else
+            XCODE_26=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$XCODE_26" ]; then
+              echo "DEVELOPER_DIR=${XCODE_26}/Contents/Developer" >> "$GITHUB_ENV"
+            else
+              echo "Error: Xcode 26.x not found on runner! Refusing to fall back to Xcode 16."
+              ls -la /Applications/Xcode*.app || true
+              exit 1
+            fi
+          fi
 
-      - name: Show Xcode environment
+      - name: Show and verify Xcode 26 environment
         run: |
           xcodebuild -version
           swift --version
+          if ! xcodebuild -version | grep -q "Xcode 26\."; then
+            echo "Error: Expected Xcode 26.x to preserve native iOS 26 Liquid Glass."
+            exit 1
+          fi
 
       - name: Install XcodeGen
         run: |

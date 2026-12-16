@@ -32,8 +32,18 @@ final class AudioPlayerManager: ObservableObject {
 
     // Read AVPlayer only while drawing the active lyric, without publishing frame updates.
     var lyricClock: TimeInterval {
+        if isSeekingManually || isSeekInFlight {
+            return currentTime
+        }
         let position = player.currentTime().seconds
-        return isSeekingManually || !position.isFinite ? currentTime : max(0, position)
+        guard position.isFinite else { return currentTime }
+        if let target = lastSeekTargetTime,
+           let completedAt = lastSeekCompletionDate,
+           Date().timeIntervalSince(completedAt) < 1.5,
+           abs(position - target) > 2.5 {
+            return currentTime
+        }
+        return max(0, position)
     }
 
     @Published private(set) var lyrics: [LyricLine] = []
@@ -54,6 +64,7 @@ final class AudioPlayerManager: ObservableObject {
     private var itemEndObserver: NSObjectProtocol?
     private var itemFailedObserver: NSObjectProtocol?
     private var statusObservation: NSKeyValueObservation?
+    private var timeControlObservation: NSKeyValueObservation?
     private var loadTask: Task<Void, Never>?
     private var switchTask: Task<Void, Never>?
     private var lyricsTask: Task<Void, Never>?
@@ -64,6 +75,13 @@ final class AudioPlayerManager: ObservableObject {
     private var cachedArtworkImage: UIImage?
     private var cachedArtworkTrackID: String?
     private var isSeekingManually = false
+    private var isSeekInFlight = false
+    private var seekRequestID: UInt64 = 0
+    private var seekDebounceTask: Task<Void, Never>?
+    private var seekPostWatchdogTask: Task<Void, Never>?
+    private var pendingSeekTime: TimeInterval?
+    private var lastSeekTargetTime: TimeInterval?
+    private var lastSeekCompletionDate: Date?
 
     @Published private(set) var roaming = false
     @Published private(set) var preparingRadio = false
@@ -227,9 +245,13 @@ final class AudioPlayerManager: ObservableObject {
 
     private init() {
         player.automaticallyWaitsToMinimizeStalling = true
+        // 禁止将 127.0.0.1 本地代理地址或需自定义 Header 的直链移交给外部 AirPlay 设备拉取，
+        // 确保始终由本机 AVPlayer 解码并通过 AirPlay 2 音频通道高保真投送到 HomePod。
+        player.allowsExternalPlayback = false
         configureAudioSession()
         configureRemoteCommands()
         observeAudioSessionNotifications()
+        observePlayerTimeControlStatus()
         addPeriodicTimeObserver()
     }
 
@@ -372,6 +394,8 @@ final class AudioPlayerManager: ObservableObject {
     func stop() {
         leaveRadio()
         clearItemObservers()
+        cancelPendingSeekState()
+        LocalAudioProxyServer.shared.cancelAllActiveConnections()
         generation = UUID()
         loadTask?.cancel()
         switchTask?.cancel()
@@ -457,19 +481,232 @@ final class AudioPlayerManager: ObservableObject {
 
     func beginManualSeek() {
         isSeekingManually = true
+        seekDebounceTask?.cancel()
+        seekPostWatchdogTask?.cancel()
     }
 
-    func seek(to seconds: TimeInterval) {
-        let clamped = max(0, min(seconds, max(duration, 1)))
-        let target = CMTime(seconds: clamped, preferredTimescale: 600)
+    func cancelManualSeek() {
+        if !isSeekInFlight {
+            isSeekingManually = false
+        }
+    }
+
+    func seek(to seconds: TimeInterval, debounce: Bool = false) {
+        let maxBound = max(duration, currentTrack?.duration ?? 0)
+        let clamped = maxBound > 0 ? max(0, min(seconds, maxBound)) : max(0, seconds)
+
+        isSeekingManually = true
+        isSeekInFlight = true
+        seekDebounceTask?.cancel()
+        seekPostWatchdogTask?.cancel()
+        seekRequestID &+= 1
+        let requestID = seekRequestID
+        let shouldResume = isPlaying && !radioPaused
+
         lastPosition = clamped
         currentTime = clamped
         updateActiveLyricIndex(for: clamped)
-        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.isSeekingManually = false
-                self?.updateNowPlayingInfo()
+        updateNowPlayingInfo()
+
+        guard let item = player.currentItem else {
+            pendingSeekTime = currentTrack != nil ? clamped : nil
+            isSeekInFlight = false
+            isSeekingManually = false
+            return
+        }
+
+        if item.status != .readyToPlay {
+            pendingSeekTime = clamped
+            isSeekInFlight = false
+            isSeekingManually = false
+            return
+        }
+
+        pendingSeekTime = nil
+
+        if debounce {
+            seekDebounceTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(120))
+                guard let self, !Task.isCancelled, self.seekRequestID == requestID else { return }
+                self.performPlayerSeek(
+                    to: clamped,
+                    requestID: requestID,
+                    shouldResume: shouldResume,
+                    allowRelaxedRetry: true
+                )
             }
+        } else {
+            performPlayerSeek(
+                to: clamped,
+                requestID: requestID,
+                shouldResume: shouldResume,
+                allowRelaxedRetry: true
+            )
+        }
+    }
+
+    private func cancelPendingSeekState() {
+        seekRequestID &+= 1
+        seekDebounceTask?.cancel()
+        seekDebounceTask = nil
+        seekPostWatchdogTask?.cancel()
+        seekPostWatchdogTask = nil
+        pendingSeekTime = nil
+        isSeekingManually = false
+        isSeekInFlight = false
+        lastSeekTargetTime = nil
+        lastSeekCompletionDate = nil
+    }
+
+    private var isAirPlayRouteActive: Bool {
+        AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .airPlay }
+    }
+
+    private var isCurrentStreamFLAC: Bool {
+        if let activeID = activeCandidateID,
+           let candidate = availableCandidates.first(where: { $0.id == activeID }) {
+            let ext = candidate.fileExtension.lowercased()
+            let mime = candidate.contentType.lowercased()
+            if ext == "flac" || mime.contains("flac") {
+                return true
+            }
+        }
+        if let urlAsset = player.currentItem?.asset as? AVURLAsset,
+           urlAsset.url.pathExtension.lowercased() == "flac" {
+            return true
+        }
+        return currentQualityLabel.localizedCaseInsensitiveContains("FLAC")
+            || currentQualityLabel.contains("无损")
+            || currentShortQualityLabel.localizedCaseInsensitiveContains("FLAC")
+    }
+
+    private func seekTolerance(relaxed: Bool) -> CMTime {
+        if relaxed {
+            return CMTime(seconds: 1.0, preferredTimescale: 600)
+        }
+        let airPlay = isAirPlayRouteActive
+        let flac = isCurrentStreamFLAC
+        if airPlay && flac {
+            // FLAC 流在 AirPlay 2 路由下若用 .zero 精确帧定位容易长时间解码卡死，使用 0.5s 容差可快速切帧出声
+            return CMTime(seconds: 0.5, preferredTimescale: 600)
+        }
+        if airPlay {
+            return CMTime(seconds: 0.25, preferredTimescale: 600)
+        }
+        if flac && !isPlayingFromCache {
+            return CMTime(seconds: 0.2, preferredTimescale: 600)
+        }
+        return .zero
+    }
+
+    private func performPlayerSeek(
+        to targetSeconds: TimeInterval,
+        requestID: UInt64,
+        shouldResume: Bool,
+        allowRelaxedRetry: Bool
+    ) {
+        guard seekRequestID == requestID, let item = player.currentItem else { return }
+
+        // 先取消未完成的旧 seek 与预加载，防止在 AirPlay 缓冲链路中排队阻塞
+        item.cancelPendingSeeks()
+        player.cancelPendingPrerolls()
+        player.allowsExternalPlayback = false
+
+        let target = CMTime(seconds: targetSeconds, preferredTimescale: 600)
+        let tolerance = seekTolerance(relaxed: !allowRelaxedRetry)
+
+        // 若 FLAC / AirPlay seek 长时间未回调，自动用宽松容差重试，彻底避免假死
+        seekPostWatchdogTask?.cancel()
+        if allowRelaxedRetry && (isAirPlayRouteActive || isCurrentStreamFLAC) {
+            seekPostWatchdogTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(3200))
+                guard let self,
+                      !Task.isCancelled,
+                      self.seekRequestID == requestID,
+                      self.isSeekInFlight
+                else { return }
+                self.performPlayerSeek(
+                    to: targetSeconds,
+                    requestID: requestID,
+                    shouldResume: shouldResume,
+                    allowRelaxedRetry: false
+                )
+            }
+        }
+
+        player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] finished in
+            Task { @MainActor [weak self] in
+                guard let self, self.seekRequestID == requestID else { return }
+                self.seekPostWatchdogTask?.cancel()
+
+                if !finished {
+                    // 若本次 seek 未正常完成且仍是最新的用户目标，尝试宽松容差补救一次
+                    if allowRelaxedRetry, self.player.currentItem != nil {
+                        self.performPlayerSeek(
+                            to: targetSeconds,
+                            requestID: requestID,
+                            shouldResume: shouldResume,
+                            allowRelaxedRetry: false
+                        )
+                        return
+                    }
+                    self.isSeekInFlight = false
+                    self.isSeekingManually = false
+                    self.updateNowPlayingInfo()
+                    return
+                }
+
+                // 仅在最新一次 seek 彻底完成后再解除锁，防止 AirPlay 1~2 秒缓冲期间滑块弹回原位置
+                self.lastSeekTargetTime = targetSeconds
+                self.lastSeekCompletionDate = Date()
+
+                let settled = self.player.currentTime().seconds
+                let finalTime: TimeInterval
+                if settled.isFinite && settled >= 0 && abs(settled - targetSeconds) <= 2.5 {
+                    finalTime = settled
+                } else {
+                    finalTime = targetSeconds
+                }
+
+                self.lastPosition = finalTime
+                self.currentTime = finalTime
+                self.updateActiveLyricIndex(for: finalTime)
+                self.isSeekInFlight = false
+                self.isSeekingManually = false
+
+                // 拖拽后检查播放状态并恢复播放，确保 AirPlay 1~2 秒内出声
+                if shouldResume && !self.radioPaused {
+                    if self.player.rate == 0 || self.player.timeControlStatus == .paused {
+                        self.player.play()
+                    }
+                    self.isPlaying = true
+                    self.schedulePostSeekRecoveryCheck(requestID: requestID)
+                }
+
+                self.updateNowPlayingInfo()
+            }
+        }
+    }
+
+    private func schedulePostSeekRecoveryCheck(requestID: UInt64) {
+        seekPostWatchdogTask?.cancel()
+        seekPostWatchdogTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1600))
+            guard let self,
+                  !Task.isCancelled,
+                  self.seekRequestID == requestID,
+                  self.isPlaying,
+                  !self.radioPaused,
+                  let item = self.player.currentItem
+            else { return }
+
+            if self.player.timeControlStatus == .paused || self.player.rate == 0 {
+                self.player.play()
+            } else if self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+                      item.isPlaybackLikelyToKeepUp {
+                self.player.playImmediately(atRate: 1.0)
+            }
+            self.updateNowPlayingInfo()
         }
     }
 
@@ -521,14 +758,16 @@ final class AudioPlayerManager: ObservableObject {
         lyricsTask?.cancel()
         artworkTask?.cancel()
         clearItemObservers()
+        cancelPendingSeekState()
+        LocalAudioProxyServer.shared.cancelAllActiveConnections()
 
         generation = UUID()
         waiting = false
         radioPaused = false
-        isSeekingManually = false
         listened = 0
         lastPosition = 0
         rewarded = false
+        player.allowsExternalPlayback = false
         player.pause()
         player.replaceCurrentItem(with: nil)
         if roaming {
@@ -697,7 +936,9 @@ final class AudioPlayerManager: ObservableObject {
                     if itemSeconds.isFinite && itemSeconds > 0 {
                         self.duration = itemSeconds
                     }
-                    if let targetTime = seekToAfterReady, targetTime > 0 {
+                    let targetSeek = self.pendingSeekTime ?? seekToAfterReady
+                    self.pendingSeekTime = nil
+                    if let targetTime = targetSeek, targetTime > 0 {
                         self.seek(to: targetTime)
                     }
                     self.updateNowPlayingInfo()
@@ -841,9 +1082,23 @@ final class AudioPlayerManager: ObservableObject {
         let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
         timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             Task { @MainActor [weak self] in
-                guard let self, !self.isSeekingManually else { return }
+                guard let self, !self.isSeekingManually, !self.isSeekInFlight else { return }
                 let seconds = time.seconds
                 guard seconds.isFinite, seconds >= 0 else { return }
+
+                // AirPlay 2 完成 seek 后的短缓冲窗口内，屏蔽尚未刷新到新偏移的陈旧回调，避免滑块与歌词弹回
+                if let target = self.lastSeekTargetTime,
+                   let completedAt = self.lastSeekCompletionDate {
+                    let elapsedSinceSeek = Date().timeIntervalSince(completedAt)
+                    if elapsedSinceSeek < 1.5 && abs(seconds - target) > 2.5 {
+                        return
+                    }
+                    if elapsedSinceSeek >= 1.5 || abs(seconds - target) <= 2.5 {
+                        self.lastSeekTargetTime = nil
+                        self.lastSeekCompletionDate = nil
+                    }
+                }
+
                 self.recordProgress(seconds)
                 self.currentTime = seconds
                 self.updateActiveLyricIndex(for: seconds)
@@ -851,6 +1106,15 @@ final class AudioPlayerManager: ObservableObject {
                    itemDuration.isFinite, itemDuration > 0 {
                     self.duration = itemDuration
                 }
+            }
+        }
+    }
+
+    private func observePlayerTimeControlStatus() {
+        timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.currentTrack != nil else { return }
+                self.updateNowPlayingInfo()
             }
         }
     }
@@ -887,23 +1151,27 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
-    // MARK: - Audio Session (High-Quality A2DP / AirPlay, Never HFP .allowBluetooth)
+    // MARK: - Audio Session (AirPlay 2 LongFormAudio + High-Quality A2DP, Never HFP)
 
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
         do {
-            do {
-                try session.setCategory(
-                    .playback,
-                    mode: .default,
-                    options: [.allowBluetoothA2DP, .allowAirPlay]
-                )
-            } catch {
-                try session.setCategory(.playback, mode: .default, options: [])
-            }
+            try session.setCategory(
+                .playback,
+                mode: .default,
+                policy: .longFormAudio,
+                options: []
+            )
             try session.setActive(true)
+            player.allowsExternalPlayback = false
         } catch {
-            errorMessage = "音频会话初始化失败：\(error.localizedDescription)"
+            do {
+                try session.setCategory(.playback, mode: .default, options: [])
+                try session.setActive(true)
+                player.allowsExternalPlayback = false
+            } catch {
+                errorMessage = "音频会话初始化失败：\(error.localizedDescription)"
+            }
         }
     }
 
@@ -948,12 +1216,33 @@ final class AudioPlayerManager: ObservableObject {
         ) { [weak self] notification in
             guard let userInfo = notification.userInfo,
                   let reasonRaw = userInfo[AVAudioSessionRouteChangeReasonKey] as? UInt,
-                  let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw),
-                  reason == .oldDeviceUnavailable
+                  let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw)
             else { return }
 
+            let previousRoute = userInfo[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+            let previousWasHeadphones = previousRoute?.outputs.contains { output in
+                switch output.portType {
+                case .headphones, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .usbAudio:
+                    return true
+                default:
+                    return false
+                }
+            } ?? false
+
             Task { @MainActor [weak self] in
-                self?.pause()
+                guard let self else { return }
+                self.player.allowsExternalPlayback = false
+
+                if reason == .oldDeviceUnavailable && previousWasHeadphones && !self.isAirPlayRouteActive {
+                    self.pause()
+                    return
+                }
+
+                // AirPlay（如 HomePod）连接、切换或断开时，保持播放意图并立即刷新锁屏 / 控制中心 / HomePod 进度信息
+                if self.isPlaying && !self.radioPaused && self.player.timeControlStatus == .paused {
+                    self.player.play()
+                }
+                self.updateNowPlayingInfo()
             }
         }
     }
@@ -997,7 +1286,7 @@ final class AudioPlayerManager: ObservableObject {
                 return .commandFailed
             }
             Task { @MainActor in
-                self?.seek(to: positionEvent.positionTime)
+                self?.seek(to: positionEvent.positionTime, debounce: true)
             }
             return .success
         }
@@ -1009,12 +1298,41 @@ final class AudioPlayerManager: ObservableObject {
             return
         }
 
+        let effectiveDuration = duration > 0 ? duration : track.duration
+        let elapsedTime: TimeInterval = {
+            if isSeekingManually || isSeekInFlight {
+                return currentTime
+            }
+            let playerSec = player.currentTime().seconds
+            if playerSec.isFinite && playerSec >= 0 {
+                if let target = lastSeekTargetTime,
+                   let completedAt = lastSeekCompletionDate,
+                   Date().timeIntervalSince(completedAt) < 1.5,
+                   abs(playerSec - target) > 2.5 {
+                    return currentTime
+                }
+                return playerSec
+            }
+            return currentTime
+        }()
+
+        let effectiveRate: Double = {
+            guard isPlaying, !isSeekingManually, !isSeekInFlight else { return 0.0 }
+            if player.timeControlStatus == .playing {
+                return player.rate > 0 ? Double(player.rate) : 1.0
+            }
+            return 0.0
+        }()
+
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.artist,
-            MPMediaItemPropertyPlaybackDuration: duration > 0 ? duration : track.duration,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
+            MPMediaItemPropertyPlaybackDuration: effectiveDuration,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsedTime,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+            MPNowPlayingInfoPropertyPlaybackRate: effectiveRate,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+            MPNowPlayingInfoPropertyIsLiveStream: false
         ]
 
         if let album = track.album, !album.isEmpty {
