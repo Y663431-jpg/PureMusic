@@ -24,6 +24,7 @@ struct LibraryBackupPayload: Codable {
     var exportedAt: Date = Date()
     var favorites: [Track]
     var playlists: [Playlist]
+    var preferences: ListeningProfile?
 }
 
 enum PlaybackMode: String, CaseIterable, Codable {
