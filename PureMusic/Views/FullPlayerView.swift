@@ -101,26 +101,40 @@ struct FullPlayerView: View {
             }
         }
         .accessibilityHidden(showOptions)
-        .overlay {
+        .overlayPreferenceValue(OptionsAnchor.self) { anchor in
             if showOptions, let track = player.currentTrack {
-                PlayerOptionsMenu(
-                    state: .init(
-                        trackID: track.id,
-                        quality: player.currentQualityLabel,
-                        cached: cacheManager.isCached(track),
-                        percent: cacheManager.downloadProgress[track.id].map { Int($0 * 100) },
-                        timer: player.sleepTimerOption == .off ? "定时关闭" : "定时关闭 · \(player.sleepTimerOption.title)",
-                        mode: player.roaming ? "退出私人漫游" : "播放模式 · \(player.playbackMode.title)",
-                        modeIcon: player.playbackMode.iconName
-                    ),
-                    quality: { showOptions = false; showQualitySheet = true },
-                    download: { showOptions = false; cacheManager.download(track: track) },
-                    cancel: { showOptions = false; cacheManager.cancelDownload(trackID: track.id) },
-                    playlist: { showOptions = false; showAddToPlaylist = true },
-                    timer: { showOptions = false; showSleepTimerDialog = true },
-                    mode: { showOptions = false; player.cyclePlaybackMode() },
-                    dismiss: { showOptions = false }
-                ).equatable()
+                GeometryReader { geo in
+                    let button = anchor.map { geo[$0] } ?? .zero
+                    let above = button.midY > geo.size.height / 2
+                    let inset = max(12, geo.size.width - button.maxX)
+                    Color.black.opacity(0.14).ignoresSafeArea()
+                        .onTapGesture { showOptions = false }
+                        .accessibilityHidden(true)
+                    PlayerOptionsMenu(
+                        state: .init(
+                            trackID: track.id,
+                            quality: player.currentQualityLabel,
+                            cached: cacheManager.isCached(track),
+                            percent: cacheManager.downloadProgress[track.id].map { Int($0 * 100) },
+                            timer: player.sleepTimerOption == .off ? "定时关闭" : "定时关闭 · \(player.sleepTimerOption.title)",
+                            mode: player.roaming ? "退出私人漫游" : "播放模式 · \(player.playbackMode.title)",
+                            modeIcon: player.playbackMode.iconName
+                        ),
+                        quality: { showOptions = false; showQualitySheet = true },
+                        download: { showOptions = false; cacheManager.download(track: track) },
+                        cancel: { showOptions = false; cacheManager.cancelDownload(trackID: track.id) },
+                        playlist: { showOptions = false; showAddToPlaylist = true },
+                        timer: { showOptions = false; showSleepTimerDialog = true },
+                        mode: { showOptions = false; player.cyclePlaybackMode() },
+                        dismiss: { showOptions = false }
+                    ).equatable()
+                    .padding(.trailing, inset)
+                    .padding(.leading, 12)
+                    .padding(.top, above ? 6 : button.maxY + 4)
+                    .padding(.bottom, above ? max(0, geo.size.height - button.minY + 4) : 6)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity,
+                           alignment: above ? .bottomTrailing : .topTrailing)
+                }
             }
         }
         .onChange(of: player.currentTrack?.id) { _, _ in
@@ -239,6 +253,7 @@ struct FullPlayerView: View {
                             .frame(width: 32, height: 32).pureGlassCircle()
                             .frame(width: 44, height: 44).contentShape(Rectangle())
                     }.accessibilityLabel("更多")
+                    .anchorPreference(key: OptionsAnchor.self, value: .bounds) { $0 }
                 }
             }
             PlaybackQuality {
@@ -344,7 +359,14 @@ struct FullPlayerView: View {
 
 // MARK: - 音质轨道详情与切换弹窗
 
-// Keep playback clock updates out of the presented system menu.
+private struct OptionsAnchor: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+// Keep playback clock updates out of the options panel.
 private struct PlayerOptionsMenu: View, Equatable {
     struct StateSnapshot: Equatable {
         let trackID: String
@@ -366,28 +388,22 @@ private struct PlayerOptionsMenu: View, Equatable {
     }
 
     var body: some View {
-        ZStack {
-            Color.black.opacity(0.35).ignoresSafeArea()
-                .onTapGesture(perform: dismiss)
-                .accessibilityHidden(true)
-
-            ViewThatFits(in: .vertical) {
-                rows.fixedSize(horizontal: false, vertical: true)
-                ScrollView { rows }
-            }
-            .frame(maxWidth: 340)
-            .background { panelBackground }
-            .overlay {
-                RoundedRectangle(cornerRadius: 24)
-                    .strokeBorder(.white.opacity(0.18), lineWidth: 1)
-                    .allowsHitTesting(false)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 24))
-            .padding(18)
-            .accessibilityElement(children: .contain)
-            .accessibilityAddTraits(.isModal)
-            .accessibilityAction(.escape) { dismiss() }
+        ViewThatFits(in: .vertical) {
+            rows.fixedSize(horizontal: false, vertical: true)
+            ScrollView { rows }
         }
+        .frame(maxWidth: 244)
+        .background { panelBackground }
+        .overlay {
+            RoundedRectangle(cornerRadius: 24)
+                .strokeBorder(.white.opacity(0.18), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 24))
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape) { dismiss() }
         .transaction { $0.disablesAnimations = true }
     }
 
@@ -396,12 +412,12 @@ private struct PlayerOptionsMenu: View, Equatable {
             Color(white: 0.12)
         } else if surface == .glass {
             if #available(iOS 26.0, *) {
-                Color.clear.glassEffect(.regular.tint(.black.opacity(0.48)), in: RoundedRectangle(cornerRadius: 24))
+                Color.clear.glassEffect(.regular.tint(.black.opacity(0.34)), in: RoundedRectangle(cornerRadius: 24))
             } else {
                 Color.black.opacity(0.46).background(.ultraThinMaterial)
             }
         } else {
-            Color.black.opacity(0.52).background(.regularMaterial)
+            Color.black.opacity(0.35).background(.regularMaterial)
         }
     }
 
@@ -442,10 +458,10 @@ private struct PlayerOptionsMenu: View, Equatable {
                 Text(title).multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .font(.body.weight(.medium))
-            .padding(.horizontal, 16)
+            .font(.callout.weight(.medium))
+            .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         }
     }
@@ -862,6 +878,8 @@ private final class VocalCanvas: UIView {
 private struct SyncedLyrics: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var displayedIndex: Int?
+    private var activeIndex: Int { displayedIndex ?? player.currentLyricIndex }
     @State private var browsing = false
     @State private var resumeTask: Task<Void, Never>?
 
@@ -875,8 +893,8 @@ private struct SyncedLyrics: View {
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
                         LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(Array(player.lyrics.enumerated()), id: \.element.id) { i, line in
-                                lyric(line, index: i, width: geo.size.width).id(i)
+                            ForEach(player.lyrics.indices, id: \.self) { i in
+                                lyric(player.lyrics[i], index: i, width: geo.size.width)
                             }
                         }
                         .padding(.top, height * 0.32)
@@ -898,8 +916,21 @@ private struct SyncedLyrics: View {
                             }
                         })
                     .onDisappear { resumeTask?.cancel() }
-                    .onAppear { proxy.scrollTo(player.currentLyricIndex, anchor: UnitPoint(x: 0.5, y: 0.34)) }
-                    .onChange(of: player.currentLyricIndex) { _, _ in follow(proxy) }
+                    .onAppear { proxy.scrollTo(activeIndex, anchor: UnitPoint(x: 0.5, y: 0.34)) }
+                    .task(id: player.isPlaying) {
+                        guard player.isPlaying else {
+                            displayedIndex = nil
+                            return
+                        }
+                        // Read the audio clock locally. Only publish a change at a line boundary.
+                        while !Task.isCancelled {
+                            let index = lineIndex(at: player.lyricClock + 0.10)
+                            if displayedIndex != index { displayedIndex = index }
+                            do { try await Task.sleep(for: .milliseconds(40)) }
+                            catch { return }
+                        }
+                    }
+                    .onChange(of: activeIndex) { _, _ in follow(proxy) }
                     .onChange(of: browsing) { _, _ in follow(proxy) }
                 }
             } else if let plain = player.plainLyrics, !plain.isEmpty {
@@ -910,15 +941,29 @@ private struct SyncedLyrics: View {
         }
     }
 
+    private func lineIndex(at time: TimeInterval) -> Int {
+        let lines = player.lyrics
+        var low = 0, high = lines.count
+        while low < high {
+            let mid = (low + high) / 2
+            if lines[mid].time <= time { low = mid + 1 } else { high = mid }
+        }
+        return max(0, low - 1)
+    }
+
     private func follow(_ proxy: ScrollViewProxy) {
-        guard !browsing else { return }
-        withAnimation(reduceMotion ? nil : .smooth(duration: 0.48)) {
-            proxy.scrollTo(player.currentLyricIndex, anchor: UnitPoint(x: 0.5, y: 0.34))
+        let index = activeIndex
+        guard !browsing, player.lyrics.indices.contains(index) else { return }
+        let next = index + 1
+        let gap = next < player.lyrics.count ? player.lyrics[next].time - player.lyrics[index].time : 1
+        let duration = min(0.36, max(0.12, gap * 0.65))
+        withAnimation(reduceMotion ? nil : .smooth(duration: duration)) {
+            proxy.scrollTo(index, anchor: UnitPoint(x: 0.5, y: 0.34))
         }
     }
 
     private func lyric(_ line: LyricLine, index: Int, width: CGFloat) -> some View {
-        let distance = abs(index - player.currentLyricIndex)
+        let distance = abs(index - activeIndex)
         return Button {
             resumeTask?.cancel()
             HapticManager.shared.selection()
@@ -933,9 +978,7 @@ private struct SyncedLyrics: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 13)
                 .opacity(distance == 0 ? 1 : browsing ? 0.74 : 0.42)
-                .blur(radius: browsing || reduceMotion || distance < 2 ? 0 : 1.1)
-                .scaleEffect(distance == 0 || reduceMotion ? 1 : 0.95, anchor: .leading)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: distance)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: distance == 0)
                 .contentShape(Rectangle())
         }
     }
