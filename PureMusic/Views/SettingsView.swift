@@ -12,6 +12,8 @@ struct SettingsView: View {
     @EnvironmentObject private var cacheManager: AudioCacheManager
     @EnvironmentObject private var haptics: HapticManager
 
+    @AppStorage("player.motionStrength") private var motionStrength: PlayerMotionStrength = .standard
+    @AppStorage("player.menuSurface") private var menuSurface: PlayerMenuSurface = .frosted
     @State private var showExporter = false
     @State private var showImporter = false
     @State private var exportDocument: LibraryBackupDocument?
@@ -235,6 +237,25 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                Divider()
+
+                Picker("播放背景动画", selection: $motionStrength) {
+                    ForEach(PlayerMotionStrength.allCases, id: \.self) { option in
+                        Text(option.rawValue).tag(option)
+                    }
+                }
+                .pickerStyle(.menu)
+                Divider()
+                Picker("更多菜单样式", selection: $menuSurface) {
+                    ForEach(PlayerMenuSurface.allCases, id: \.self) { option in
+                        Text(option.rawValue).tag(option)
+                    }
+                }
+                .pickerStyle(.menu)
+                Text("暂停播放或打开更多菜单时，背景会停止移动。显示效果遵循系统的减弱动态效果和降低透明度设置。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 Divider()
 
                 Toggle("触感反馈（Taptic Engine）", isOn: $haptics.isEnabled)

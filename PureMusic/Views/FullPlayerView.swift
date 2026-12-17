@@ -3,6 +3,21 @@ import AVKit
 import MediaPlayer
 import SwiftUI
 
+enum PlayerMotionStrength: String, CaseIterable {
+    case gentle = "轻柔", standard = "标准", strong = "明显"
+    var amount: Double {
+        switch self {
+        case .gentle: return 0.45
+        case .standard: return 0.75
+        case .strong: return 1
+        }
+    }
+}
+
+enum PlayerMenuSurface: String, CaseIterable {
+    case glass = "液态玻璃", frosted = "磨砂玻璃", solid = "纯色"
+}
+
 struct FullPlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var player: AudioPlayerManager
@@ -10,6 +25,7 @@ struct FullPlayerView: View {
     @EnvironmentObject private var cacheManager: AudioCacheManager
 
     @State private var displayTab: PlayerDisplayTab = .artwork
+    @State private var showOptions = false
     @State private var showQueueSheet = false
     @State private var showAddToPlaylist = false
     @State private var showQualitySheet = false
@@ -74,7 +90,7 @@ struct FullPlayerView: View {
                 ZStack {
                     Color.black
                     if let art {
-                        AlbumGlow(url: art, active: player.isPlaying && !reduceMotion && scenePhase == .active)
+                        AlbumGlow(url: art, active: player.isPlaying && !showOptions && !reduceMotion && scenePhase == .active)
                             .id(art).transition(.opacity)
                     }
                     LinearGradient(colors: [.black.opacity(0.34), .black.opacity(0.46), .black.opacity(0.76)],
@@ -84,7 +100,31 @@ struct FullPlayerView: View {
                 .clipped().ignoresSafeArea()
             }
         }
+        .accessibilityHidden(showOptions)
+        .overlay {
+            if showOptions, let track = player.currentTrack {
+                PlayerOptionsMenu(
+                    state: .init(
+                        trackID: track.id,
+                        quality: player.currentQualityLabel,
+                        cached: cacheManager.isCached(track),
+                        percent: cacheManager.downloadProgress[track.id].map { Int($0 * 100) },
+                        timer: player.sleepTimerOption == .off ? "定时关闭" : "定时关闭 · \(player.sleepTimerOption.title)",
+                        mode: player.roaming ? "退出私人漫游" : "播放模式 · \(player.playbackMode.title)",
+                        modeIcon: player.playbackMode.iconName
+                    ),
+                    quality: { showOptions = false; showQualitySheet = true },
+                    download: { showOptions = false; cacheManager.download(track: track) },
+                    cancel: { showOptions = false; cacheManager.cancelDownload(trackID: track.id) },
+                    playlist: { showOptions = false; showAddToPlaylist = true },
+                    timer: { showOptions = false; showSleepTimerDialog = true },
+                    mode: { showOptions = false; player.cyclePlaybackMode() },
+                    dismiss: { showOptions = false }
+                ).equatable()
+            }
+        }
         .onChange(of: player.currentTrack?.id) { _, _ in
+            showOptions = false
             player.cancelManualSeek()
         }
         .onChange(of: scenePhase) { _, newPhase in
@@ -194,23 +234,11 @@ struct FullPlayerView: View {
                             .contentTransition(.symbolEffect(.replace))
                             .frame(width: 36, height: 40)
                     }.accessibilityLabel(library.isFavorite(track) ? "取消收藏" : "收藏")
-                    PlayerOptionsMenu(
-                        state: .init(
-                            trackID: track.id,
-                            quality: player.currentQualityLabel,
-                            cached: cacheManager.isCached(track),
-                            percent: cacheManager.downloadProgress[track.id].map { Int($0 * 100) },
-                            timer: player.sleepTimerOption == .off ? "定时关闭" : "定时关闭 · \(player.sleepTimerOption.title)",
-                            mode: player.roaming ? "退出私人漫游" : "播放模式 · \(player.playbackMode.title)",
-                            modeIcon: player.playbackMode.iconName
-                        ),
-                        quality: { showQualitySheet = true },
-                        download: { cacheManager.download(track: track) },
-                        cancel: { cacheManager.cancelDownload(trackID: track.id) },
-                        playlist: { showAddToPlaylist = true },
-                        timer: { showSleepTimerDialog = true },
-                        mode: { player.cyclePlaybackMode() }
-                    ).equatable()
+                    Button { showOptions = true } label: {
+                        Image(systemName: "ellipsis").font(.headline.bold())
+                            .frame(width: 32, height: 32).pureGlassCircle()
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }.accessibilityLabel("更多")
                 }
             }
             PlaybackQuality {
@@ -328,40 +356,98 @@ private struct PlayerOptionsMenu: View, Equatable {
         let modeIcon: String
     }
 
+    @AppStorage("player.menuSurface") private var surface: PlayerMenuSurface = .frosted
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let state: StateSnapshot
-    let quality, download, cancel, playlist, timer, mode: () -> Void
+    let quality, download, cancel, playlist, timer, mode, dismiss: () -> Void
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.state == rhs.state
     }
 
     var body: some View {
-        Menu {
-            Button(action: quality) {
-                Label(state.quality, systemImage: "waveform")
+        ZStack {
+            Color.black.opacity(0.35).ignoresSafeArea()
+                .onTapGesture(perform: dismiss)
+                .accessibilityHidden(true)
+
+            ViewThatFits(in: .vertical) {
+                rows.fixedSize(horizontal: false, vertical: true)
+                ScrollView { rows }
             }
-            if state.cached {
-                Label("已缓存", systemImage: "checkmark.circle")
-            } else if let percent = state.percent {
-                Button("取消缓存 · \(percent)%", action: cancel)
+            .frame(maxWidth: 340)
+            .background { panelBackground }
+            .overlay {
+                RoundedRectangle(cornerRadius: 24)
+                    .strokeBorder(.white.opacity(0.18), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 24))
+            .padding(18)
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(.isModal)
+            .accessibilityAction(.escape) { dismiss() }
+        }
+        .transaction { $0.disablesAnimations = true }
+    }
+
+    @ViewBuilder private var panelBackground: some View {
+        if reduceTransparency || surface == .solid {
+            Color(white: 0.12)
+        } else if surface == .glass {
+            if #available(iOS 26.0, *) {
+                Color.clear.glassEffect(.regular.tint(.black.opacity(0.48)), in: RoundedRectangle(cornerRadius: 24))
             } else {
-                Button(action: download) {
-                    Label("离线缓存", systemImage: "arrow.down.circle")
-                }
+                Color.black.opacity(0.46).background(.ultraThinMaterial)
             }
-            Button(action: playlist) {
-                Label("添加到歌单", systemImage: "text.badge.plus")
+        } else {
+            Color.black.opacity(0.52).background(.regularMaterial)
+        }
+    }
+
+    private var rows: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("更多").font(.headline)
+                Spacer()
+                Button(action: dismiss) {
+                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }.accessibilityLabel("关闭菜单")
             }
-            Button(action: timer) {
-                Label(state.timer, systemImage: "moon.zzz")
+            .padding(.leading, 16)
+            .padding(.trailing, 6)
+            Divider().overlay(Color.white.opacity(0.18))
+            row(state.mode, state.modeIcon, mode)
+            row(state.timer, "moon.zzz", timer)
+            row("添加到歌单", "text.badge.plus", playlist)
+            if state.cached {
+                row("已缓存", "checkmark.circle", {}).disabled(true).opacity(0.7)
+            } else if let percent = state.percent {
+                row("取消缓存 · \(percent)%", "arrow.down.circle", cancel)
+            } else {
+                row("离线缓存", "arrow.down.circle", download)
             }
-            Button(action: mode) {
-                Label(state.mode, systemImage: state.modeIcon)
+            row(state.quality, "waveform", quality)
+        }
+        .padding(.vertical, 8)
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+    }
+
+    private func row(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon).frame(width: 26)
+                Text(title).multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-        } label: {
-            Image(systemName: "ellipsis").font(.headline.bold())
-                .frame(width: 32, height: 32).pureGlassCircle()
-        }.accessibilityLabel("更多")
+            .font(.body.weight(.medium))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .contentShape(Rectangle())
+        }
     }
 }
 
@@ -369,24 +455,40 @@ private struct AlbumGlow: View {
     let url: URL
     let active: Bool
 
+    @AppStorage("player.motionStrength") private var strength: PlayerMotionStrength = .standard
+    @State private var elapsed: TimeInterval = 0
+    @State private var started: TimeInterval?
+
+    // Keep the last phase on pause or while the menu is open.
     var body: some View {
-        ArtworkView(url: url, cornerRadius: 0)
-            .blur(radius: 58, opaque: true)
-            .saturation(1.55)
-            .compositingGroup()
-            .keyframeAnimator(initialValue: CGFloat.zero, repeating: active) { image, value in
-                let phase = active ? value : 0
-                image
-                    .scaleEffect(1.55 + 0.09 * phase)
-                    .rotationEffect(.degrees(Double(phase) * 9))
-                    .offset(x: phase * 28, y: phase * -36)
-            } keyframes: { _ in
-                CubicKeyframe(CGFloat(1), duration: 9)
-                CubicKeyframe(CGFloat(-1), duration: 17)
-                CubicKeyframe(CGFloat.zero, duration: 9)
+        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !active)) { _ in
+            let time = elapsed + (started.map { ProcessInfo.processInfo.systemUptime - $0 } ?? 0)
+            let amount = strength.amount
+            let phase = time * (0.32 + 0.5 * amount)
+            let drift = sin(phase) * amount
+            let lift = sin(phase * 0.73) * amount
+            let pulse = sin(phase * 1.45) * amount
+
+            ArtworkView(url: url, cornerRadius: 0)
+                .blur(radius: 42, opaque: true)
+                .saturation(1.65 + pulse * 0.35)
+                .brightness(pulse * 0.10)
+                .compositingGroup()
+                .scaleEffect(CGFloat(1.68 + 0.13 * pulse))
+                .rotationEffect(.degrees(drift * 10))
+                .offset(x: CGFloat(drift * 48), y: CGFloat(lift * 62))
+        }
+        .onChange(of: active, initial: true) { _, playing in
+            let now = ProcessInfo.processInfo.systemUptime
+            if playing {
+                started = now
+            } else if let start = started {
+                elapsed += now - start
+                started = nil
             }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
