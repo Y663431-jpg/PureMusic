@@ -7,7 +7,17 @@ struct LyricLine: Identifiable, Hashable {
 }
 
 enum LRCParser {
+    static func advance(in text: String) -> TimeInterval {
+        let pattern = #"(?i)\[offset:\s*([+-]?\d+)\s*\]"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(match.range(at: 1), in: text),
+              let ms = Double(text[range]), ms.isFinite else { return 0 }
+        return ms / 1000
+    }
+
     static func parse(_ rawLRC: String) -> [LyricLine] {
+        let advance = advance(in: rawLRC)
         var result: [LyricLine] = []
         let lines = rawLRC.components(separatedBy: .newlines)
 
@@ -55,7 +65,7 @@ enum LRCParser {
                     }
                 }
 
-                let timestamp = minutes * 60.0 + seconds + fraction
+                let timestamp = minutes * 60.0 + seconds + fraction - advance
                 result.append(LyricLine(time: timestamp, text: lyricText))
             }
         }
