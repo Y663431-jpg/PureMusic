@@ -3,6 +3,21 @@ import AVKit
 import MediaPlayer
 import SwiftUI
 
+enum PlayerMotionStrength: String, CaseIterable {
+    case gentle = "轻柔", standard = "标准", strong = "明显"
+    var amount: Double {
+        switch self {
+        case .gentle: return 0.45
+        case .standard: return 0.75
+        case .strong: return 1
+        }
+    }
+}
+
+enum PlayerMenuSurface: String, CaseIterable {
+    case glass = "液态玻璃", frosted = "磨砂玻璃", solid = "纯色"
+}
+
 struct FullPlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var player: AudioPlayerManager
@@ -341,6 +356,8 @@ private struct PlayerOptionsMenu: View, Equatable {
         let modeIcon: String
     }
 
+    @AppStorage("player.menuSurface") private var surface: PlayerMenuSurface = .frosted
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let state: StateSnapshot
     let quality, download, cancel, playlist, timer, mode, dismiss: () -> Void
 
@@ -359,7 +376,12 @@ private struct PlayerOptionsMenu: View, Equatable {
                 ScrollView { rows }
             }
             .frame(maxWidth: 340)
-            .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 24))
+            .background { panelBackground }
+            .overlay {
+                RoundedRectangle(cornerRadius: 24)
+                    .strokeBorder(.white.opacity(0.18), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
             .clipShape(RoundedRectangle(cornerRadius: 24))
             .padding(18)
             .accessibilityElement(children: .contain)
@@ -367,6 +389,20 @@ private struct PlayerOptionsMenu: View, Equatable {
             .accessibilityAction(.escape) { dismiss() }
         }
         .transaction { $0.disablesAnimations = true }
+    }
+
+    @ViewBuilder private var panelBackground: some View {
+        if reduceTransparency || surface == .solid {
+            Color(white: 0.12)
+        } else if surface == .glass {
+            if #available(iOS 26.0, *) {
+                Color.clear.glassEffect(.regular.tint(.black.opacity(0.48)), in: RoundedRectangle(cornerRadius: 24))
+            } else {
+                Color.black.opacity(0.46).background(.ultraThinMaterial)
+            }
+        } else {
+            Color.black.opacity(0.52).background(.regularMaterial)
+        }
     }
 
     private var rows: some View {
@@ -419,24 +455,40 @@ private struct AlbumGlow: View {
     let url: URL
     let active: Bool
 
+    @AppStorage("player.motionStrength") private var strength: PlayerMotionStrength = .standard
+    @State private var elapsed: TimeInterval = 0
+    @State private var started: TimeInterval?
+
+    // Keep the last phase on pause or while the menu is open.
     var body: some View {
-        ArtworkView(url: url, cornerRadius: 0)
-            .blur(radius: 58, opaque: true)
-            .saturation(1.55)
-            .compositingGroup()
-            .keyframeAnimator(initialValue: CGFloat.zero, repeating: active) { image, value in
-                let phase = active ? value : 0
-                image
-                    .scaleEffect(1.55 + 0.09 * phase)
-                    .rotationEffect(.degrees(Double(phase) * 9))
-                    .offset(x: phase * 28, y: phase * -36)
-            } keyframes: { _ in
-                CubicKeyframe(CGFloat(1), duration: 9)
-                CubicKeyframe(CGFloat(-1), duration: 17)
-                CubicKeyframe(CGFloat.zero, duration: 9)
+        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !active)) { _ in
+            let time = elapsed + (started.map { ProcessInfo.processInfo.systemUptime - $0 } ?? 0)
+            let amount = strength.amount
+            let phase = time * (0.32 + 0.5 * amount)
+            let drift = sin(phase) * amount
+            let lift = sin(phase * 0.73) * amount
+            let pulse = sin(phase * 1.45) * amount
+
+            ArtworkView(url: url, cornerRadius: 0)
+                .blur(radius: 42, opaque: true)
+                .saturation(1.65 + pulse * 0.35)
+                .brightness(pulse * 0.10)
+                .compositingGroup()
+                .scaleEffect(CGFloat(1.68 + 0.13 * pulse))
+                .rotationEffect(.degrees(drift * 10))
+                .offset(x: CGFloat(drift * 48), y: CGFloat(lift * 62))
+        }
+        .onChange(of: active, initial: true) { _, playing in
+            let now = ProcessInfo.processInfo.systemUptime
+            if playing {
+                started = now
+            } else if let start = started {
+                elapsed += now - start
+                started = nil
             }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
