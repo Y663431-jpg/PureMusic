@@ -8,29 +8,39 @@ struct MiniPlayerBar: View {
         if let track = player.currentTrack {
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
-                    ArtworkView(url: track.coverURL, cornerRadius: 10)
-                        .frame(width: 44, height: 44)
+                    Button {
+                        HapticManager.shared.impact(.light)
+                        onExpand()
+                    } label: {
+                        HStack(spacing: 10) {
+                            ArtworkView(url: track.coverURL, cornerRadius: 10)
+                                .frame(width: 44, height: 44)
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(track.title)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(track.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(2)
 
-                        HStack(spacing: 5) {
-                            if player.isPlayingFromCache {
-                                Image(systemName: "arrow.down.circle.fill")
-                                    .font(.caption2)
-                                    .foregroundStyle(.green)
+                                HStack(spacing: 5) {
+                                    if player.isPlayingFromCache {
+                                        Image(systemName: "arrow.down.circle.fill")
+                                            .font(.caption2)
+                                            .foregroundStyle(.green)
+                                    }
+                                    Text(player.isLoading ? "正在缓冲音频流..." : track.artist)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
                             }
-                            Text(player.isLoading ? "正在缓冲音频流..." : track.artist)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
 
-                    Spacer(minLength: 4)
+                            Spacer(minLength: 4)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("打开完整播放器")
 
                     PureGlassContainer(spacing: 8) {
                         HStack(spacing: 8) {
@@ -46,20 +56,22 @@ struct MiniPlayerBar: View {
                                             .font(.system(size: 18, weight: .semibold))
                                     }
                                 }
-                                .frame(width: 36, height: 36)
-                                .contentShape(Circle())
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
 
                             Button {
                                 player.nextTrack(userInitiated: true)
                             } label: {
                                 Image(systemName: "forward.fill")
                                     .font(.system(size: 16, weight: .semibold))
-                                    .frame(width: 34, height: 34)
-                                    .contentShape(Circle())
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("下一首")
                         }
                     }
                 }
@@ -82,14 +94,9 @@ struct MiniPlayerBar: View {
                 .padding(.bottom, 4)
             }
             .pureGlassCard(cornerRadius: 22, interactive: true)
-            .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
+            .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
             .padding(.horizontal, 14)
-            .padding(.bottom, 8)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                HapticManager.shared.impact(.light)
-                onExpand()
-            }
+            .padding(.vertical, 10)
         }
     }
 }

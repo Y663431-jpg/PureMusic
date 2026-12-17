@@ -31,6 +31,7 @@ struct HomeView: View {
     @State private var loadedID: Int?
     @ObservedObject private var engine = UserPreferenceEngine.shared
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var featured: [Track] {
@@ -39,20 +40,23 @@ struct HomeView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 14) {
-                searchBar.padding(.horizontal, 18)
-                if searching {
-                    searchContent.transition(.opacity)
-                } else {
-                    homeContent.transition(.opacity)
+            VStack(spacing: 0) {
+                if !searching && !typeSize.isAccessibilitySize {
+                    Text("主页").font(.title.bold()).accessibilityAddTraits(.isHeader)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 18).padding(.vertical, 6)
                 }
+                searchBar.padding(.horizontal, 18).padding(.bottom, 10)
+                if searching {
+                    searchContent.frame(maxHeight: .infinity, alignment: .top).clipped().transition(.opacity)
+                } else {
+                    homeContent.frame(maxHeight: .infinity, alignment: .top).clipped().transition(.opacity)
+                }
+                MiniPlayerBar { showFullPlayer = true }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(AppTheme.canvasBackground(for: colorScheme).ignoresSafeArea())
-            .navigationTitle(searching ? "" : "主页")
-            .navigationBarTitleDisplayMode(.large)
-            .toolbar(searching ? .hidden : .visible, for: .navigationBar)
-            .withMiniPlayerBar(showFullPlayer: $showFullPlayer)
+            .toolbar(.hidden, for: .navigationBar)
             .sheet(item: $trackForPlaylist) { track in
                 AddToPlaylistSheet(track: track).presentationDetents([.medium, .large])
             }
@@ -92,7 +96,7 @@ struct HomeView: View {
                 }
             }
             .padding(.horizontal, 17)
-            .frame(height: searching ? 48 : 54)
+            .frame(minHeight: 48)
             .pureGlassCapsule(interactive: true)
             .contentShape(Capsule())
             .onTapGesture {
@@ -101,7 +105,7 @@ struct HomeView: View {
             }
             .accessibilityAddTraits(searching ? [] : .isButton)
             if searching {
-                Button("取消") { setSearch(false) }.foregroundStyle(.primary)
+                Button("取消") { setSearch(false) }.foregroundStyle(.primary).fixedSize()
             }
         }
         .padding(.top, searching ? 10 : 4)
@@ -122,7 +126,7 @@ struct HomeView: View {
 
     private var homeContent: some View {
         ScrollView(showsIndicators: false) {
-            LazyVStack(alignment: .leading, spacing: 24) {
+            LazyVStack(alignment: .leading, spacing: 18) {
                 RadioCard(showFullPlayer: $showFullPlayer, preview: featured.first)
                     .padding(.horizontal, 18)
 
@@ -130,7 +134,7 @@ struct HomeView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("最近播放").font(.title2.bold()).padding(.horizontal, 18)
                         ScrollView(.horizontal, showsIndicators: false) {
-                            LazyHStack(spacing: 14) {
+                            HStack(alignment: .top, spacing: 12) {
                                 ForEach(library.recentTracks.prefix(20)) { track in
                                     Button {
                                         HapticManager.shared.impact(.light)
@@ -138,17 +142,22 @@ struct HomeView: View {
                                     } label: {
                                         VStack(alignment: .leading, spacing: 7) {
                                             ArtworkView(url: track.coverURL, cornerRadius: 15)
-                                                .frame(width: 132, height: 132)
+                                                .aspectRatio(1, contentMode: .fit)
                                             Text(track.title).font(.subheadline.weight(.medium))
                                             Text(track.artist).font(.caption).foregroundStyle(.secondary)
                                         }
-                                        .lineLimit(1).frame(width: 132, alignment: .leading)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .containerRelativeFrame(.horizontal, count: typeSize.isAccessibilitySize ? 2 : 3, spacing: 12)
                                     }
                                     .buttonStyle(.plain)
                                 }
                             }
-                            .padding(.horizontal, 18)
+                            .scrollTargetLayout()
                         }
+                        .scrollTargetBehavior(.viewAligned)
+                        .padding(.horizontal, 18)
                     }
                 }
 
@@ -159,7 +168,7 @@ struct HomeView: View {
                         Button { refreshID += 1 } label: {
                             Label("换一批", systemImage: "arrow.clockwise")
                                 .font(.subheadline.weight(.medium))
-                                .padding(.horizontal, 12).frame(height: 34)
+                                .padding(.horizontal, 12).frame(minHeight: 44)
                                 .pureGlassCapsule()
                         }
                         .buttonStyle(.plain).disabled(loadingPicks)
