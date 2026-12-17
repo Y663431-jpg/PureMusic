@@ -1,9 +1,72 @@
 import XCTest
 import AVFoundation
 import UIKit
+import SwiftUI
 @testable import PureMusic
 
 final class LyricTests: XCTestCase {
+    @MainActor func testVisibleLyricsWithAudio() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 264600)!
+        buffer.frameLength = buffer.frameCapacity
+        for i in 0..<Int(buffer.frameLength) {
+            buffer.floatChannelData![0][i] = i % 22050 < 440 ? Float(sin(Double(i) * 0.1) * 0.08) : 0
+        }
+        do {
+            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            try file.write(from: buffer)
+        }
+
+        let raw = (0..<12).map { i in
+            let ms = i * 500
+            return "[\(ms),500](\(ms),250,0)节(\(ms+250),250,0)拍"
+        }.joined(separator: "\n")
+        let result = try XCTUnwrap(VocalParser.parse(raw, relative: false))
+        let manager = AudioPlayerManager(testItem: AVPlayerItem(url: url), lyrics: result)
+        let host = UIHostingController(rootView: SyncedLyrics().environmentObject(manager))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { manager.runFixture(false); window.isHidden = true; window.rootViewController = nil }
+        host.view.layoutIfNeeded()
+        func active(_ view: UIView) -> VocalCanvas? {
+            if let canvas = view as? VocalCanvas, canvas.position != nil { return canvas }
+            for child in view.subviews {
+                if let found = active(child) { return found }
+            }
+            return nil
+        }
+        try await Task.sleep(for: .milliseconds(250))
+        manager.runFixture(true)
+        var seen = Set<Int>()
+        var worst = 0.0
+        var highlightError = 0.0
+        var samples = 0
+        for _ in 0..<650 {
+            try await Task.sleep(for: .milliseconds(16))
+            let now = manager.lyricClock
+            if now >= 4.9 { break }
+            guard now > 0.1, let row = active(host.view),
+                  let position = row.position,
+                  let i = result.syncedLines.firstIndex(where: { $0.id == row.identity }) else { continue }
+            let center = row.convert(CGPoint(x: row.bounds.midX, y: row.bounds.midY), to: host.view)
+            guard host.view.bounds.contains(center) else { continue }
+            if seen.insert(i).inserted && i > 0 {
+                worst = max(worst, now - result.syncedLines[i].time)
+            }
+            highlightError = max(highlightError, abs(position - now))
+            samples += 1
+        }
+        print("VISIBLE_LYRICS", seen.sorted(), "delay", worst, "clockError", highlightError, "samples", samples)
+        XCTAssertEqual(seen, Set(0...9))
+        XCTAssertLessThan(worst, 0.15)
+        XCTAssertLessThan(highlightError, 0.15)
+        XCTAssertGreaterThan(samples, 50)
+    }
+
     func testEarlyScrollWithoutEarlyHighlight() {
         let times = [0.0, 1.0, 1.18, 1.18, 3.0, 121.0]
         let lines = times.map { LyricLine(time: $0, text: "测试") }
