@@ -3,6 +3,7 @@ import AVFoundation
 import MediaPlayer
 import UIKit
 import Combine
+import Network
 
 @MainActor
 final class AudioPlayerManager: ObservableObject {
@@ -99,7 +100,7 @@ final class AudioPlayerManager: ObservableObject {
     private var refill: Task<Void, Never>?
     private var watchdog: Task<Void, Never>?
     private var waiting = false
-    private var radioPaused = false
+    private var playbackPaused = false
     private var reasons: [String: String] = [:]
     private var listened: Double = 0
     private var lastPosition: Double = 0
@@ -137,7 +138,6 @@ final class AudioPlayerManager: ObservableObject {
         endBackgroundTime()
         preparingRadio = false
         roaming = false
-        radioPaused = false
         waiting = false
         reasons.removeAll()
         radioMessage = nil
@@ -167,7 +167,7 @@ final class AudioPlayerManager: ObservableObject {
                         queue.append(pick.track)
                         reasons[pick.track.id] = pick.reason
                     }
-                    if firstBatch || (waiting && !radioPaused) {
+                    if firstBatch || (waiting && !playbackPaused) {
                         currentIndex = start
                         startPlayingTrack(queue[start])
                     } else if !waiting {
@@ -196,7 +196,7 @@ final class AudioPlayerManager: ObservableObject {
 
     private func advanceRadio() {
         guard !waiting else { return }
-        radioPaused = false
+        playbackPaused = false
         if let index = queue.indices.first(where: {
             $0 > currentIndex && preferences.profile.blocked[queue[$0].radioKey] == nil
         }) {
@@ -244,7 +244,7 @@ final class AudioPlayerManager: ObservableObject {
                 let position = listened
                 try? await Task.sleep(for: .seconds(25))
                 guard !Task.isCancelled, roaming, !waiting else { return }
-                if !radioPaused && position == listened {
+                if !playbackPaused && route != .offline && retryCount == 0 && position == listened {
                     advanceRadio()
                     return
                 }
@@ -262,6 +262,140 @@ final class AudioPlayerManager: ObservableObject {
         observeAudioSessionNotifications()
         observePlayerTimeControlStatus()
         addPeriodicTimeObserver()
+        observeConnectivity()
+    }
+
+    // MARK: - Online playback recovery
+
+    private enum Route: Equatable { case offline, wifi, cellular, other }
+    private let pathMonitor = NWPathMonitor()
+    private var route: Route?
+    private var recoveryTimer: Task<Void, Never>?
+    private var lastMovement = ProcessInfo.processInfo.systemUptime
+    private var lastSample: TimeInterval = 0
+    private var retryCount = 0
+    private var recoveryPosition: TimeInterval?
+    private var streamFailed = false
+    private var routeChanged = false
+
+    private func observeConnectivity() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let next: Route
+            if path.status != .satisfied { next = .offline }
+            else if path.usesInterfaceType(.wifi) { next = .wifi }
+            else if path.usesInterfaceType(.cellular) { next = .cellular }
+            else { next = .other }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let previous = self.route
+                self.route = next
+                guard let previous, previous != next, next != .offline else { return }
+                self.routeChanged = true
+                self.retryCount = 0
+                self.checkPlayback()
+            }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "com.personal.puremusic.path"))
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.checkPlayback() }
+        }
+    }
+
+    private var onlinePlayback: Bool {
+        currentTrack != nil && !waiting && !isPlayingFromCache && !isPlayingFromTempLocalFile
+    }
+
+    private func monitorPlayback() {
+        recoveryTimer?.cancel()
+        lastMovement = ProcessInfo.processInfo.systemUptime
+        lastSample = currentTime
+        recoveryTimer = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self, !self.playbackPaused else { return }
+                guard self.onlinePlayback else { self.recoveryTimer = nil; return }
+                self.checkPlayback()
+            }
+        }
+    }
+
+    // Sample actual media time. A healthy buffered stream survives a route change untouched.
+    private func checkPlayback() {
+        guard onlinePlayback, !playbackPaused, !isSeekingManually, !isSeekInFlight else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let position = player.currentTime().seconds
+        if !streamFailed, !isLoading, position.isFinite, position > lastSample + 0.1 {
+            lastSample = position
+            lastMovement = now
+            retryCount = 0
+            routeChanged = false
+            recoveryPosition = nil
+            return
+        }
+        if position.isFinite && position < lastSample && !isLoading { lastSample = position }
+        guard route != .offline else { return }
+        let delay: TimeInterval = routeChanged ? 2 : (retryCount == 0 ? 8 : 20)
+        guard now - lastMovement >= delay || (routeChanged && streamFailed) else { return }
+        if retryCount >= 2 {
+            if streamFailed || player.timeControlStatus != .playing || position == lastSample {
+                loadTask?.cancel()
+                switchTask?.cancel()
+                generation = UUID()
+                clearItemObservers()
+                pause()
+                isLoading = false
+                streamFailed = true
+                errorMessage = "连接未恢复，请检查网络后点播放重试。"
+                if roaming { advanceRadio() }
+            }
+            return
+        }
+        reconnect()
+    }
+
+    private func reconnect() {
+        guard let track = currentTrack, onlinePlayback, !playbackPaused else { return }
+        let target = pendingSeekTime ?? recoveryPosition ?? currentTime
+        recoveryPosition = target
+        routeChanged = false
+        streamFailed = false
+        retryCount += 1
+        loadTask?.cancel()
+        switchTask?.cancel()
+        generation = UUID()
+        let token = generation
+        clearItemObservers()
+        cancelPendingSeekState()
+        resetTempLocalStreamState(cancelPrefetch: true)
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        LocalAudioProxyServer.shared.cancelAllActiveConnections()
+        isLoading = true
+        isPlaying = false
+        errorMessage = nil
+        currentTime = target
+        monitorPlayback()
+        loadTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let source = AudioSourceManager.shared.source(for: track.sourceID)
+                let stream = try await source.resolveStream(
+                    for: track, preferredQuality: AudioSourceManager.shared.preferredQuality
+                )
+                guard !Task.isCancelled, self.generation == token else { return }
+                guard !stream.candidates.isEmpty else { throw AudioSourceError.streamNotFound }
+                self.availableCandidates = stream.candidates
+                await self.playCandidates(stream.candidates, seekToAfterReady: target, autoPlay: true)
+            } catch {
+                guard !Task.isCancelled, self.generation == token else { return }
+                self.streamFailed = true
+                self.isLoading = false
+                self.isPlaying = false
+                self.errorMessage = Self.formatDetailedError(error: error, item: nil)
+            }
+        }
     }
 
     // MARK: - Public Playback Controls
@@ -304,7 +438,12 @@ final class AudioPlayerManager: ObservableObject {
     func switchQuality(to candidate: AudioStreamCandidate) {
         guard currentTrack != nil else { return }
         let resumeTime = currentTime
-        let shouldPlay = isPlaying
+        let shouldPlay = !playbackPaused
+        loadTask?.cancel()
+        generation = UUID()
+        retryCount = 0
+        streamFailed = false
+        lastMovement = ProcessInfo.processInfo.systemUptime
 
         switchTask?.cancel()
         isLoading = true
@@ -322,7 +461,12 @@ final class AudioPlayerManager: ObservableObject {
     func reloadCurrentTrackForPreferredQuality() {
         guard let track = currentTrack, !isPlayingFromCache else { return }
         let resumeTime = currentTime
-        let shouldPlay = isPlaying
+        let shouldPlay = !playbackPaused
+        loadTask?.cancel()
+        generation = UUID()
+        retryCount = 0
+        streamFailed = false
+        lastMovement = ProcessInfo.processInfo.systemUptime
 
         switchTask?.cancel()
         isLoading = true
@@ -340,7 +484,7 @@ final class AudioPlayerManager: ObservableObject {
             } catch {
                 guard !Task.isCancelled else { return }
                 self.isLoading = false
-                if self.roaming { self.advanceRadio(); return }
+                if self.roaming && !self.playbackPaused { self.advanceRadio(); return }
                 self.errorMessage = Self.formatDetailedError(error: error, item: nil)
             }
         }
@@ -370,7 +514,7 @@ final class AudioPlayerManager: ObservableObject {
 
     func togglePlayPause() {
         guard currentTrack != nil else { return }
-        if isPlaying {
+        if !playbackPaused && (isPlaying || isLoading) {
             pause()
         } else {
             resume()
@@ -379,15 +523,19 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     func pause() {
-        if roaming { radioPaused = true }
+        if preparingRadio { leaveRadio() }
+        playbackPaused = true
+        wasPlayingBeforeInterruption = false
+        recoveryTimer?.cancel()
         player.pause()
         isPlaying = false
         updateNowPlayingInfo()
     }
 
     func resume() {
+        guard currentTrack != nil else { return }
+        playbackPaused = false
         if roaming {
-            radioPaused = false
             if waiting {
                 waiting = false
                 advanceRadio()
@@ -395,12 +543,24 @@ final class AudioPlayerManager: ObservableObject {
             }
         }
         configureAudioSession()
+        if onlinePlayback {
+            retryCount = 0
+            if streamFailed || player.currentItem?.status == .failed || (player.currentItem == nil && !isLoading) {
+                reconnect()
+                return
+            }
+            monitorPlayback()
+            guard player.currentItem != nil else { return }
+        }
         player.play()
         isPlaying = true
         updateNowPlayingInfo()
     }
 
     func stop() {
+        recoveryTimer?.cancel()
+        wasPlayingBeforeInterruption = false
+        playbackPaused = true
         leaveRadio()
         clearItemObservers()
         cancelPendingSeekState()
@@ -516,8 +676,11 @@ final class AudioPlayerManager: ObservableObject {
         pendingLocalSwitchSeek = nil
         seekRequestID &+= 1
         let requestID = seekRequestID
-        let shouldResume = isPlaying && !radioPaused
+        let shouldResume = isPlaying && !playbackPaused
 
+        lastSample = clamped
+        lastMovement = ProcessInfo.processInfo.systemUptime
+        if recoveryPosition != nil { recoveryPosition = clamped }
         lastPosition = clamped
         currentTime = clamped
         updateActiveLyricIndex(for: clamped)
@@ -748,7 +911,7 @@ final class AudioPlayerManager: ObservableObject {
                 self.isSeekInFlight = false
                 self.isSeekingManually = false
 
-                if shouldResume && !self.radioPaused {
+                if shouldResume && !self.playbackPaused {
                     if self.player.rate == 0 || self.player.timeControlStatus == .paused {
                         self.player.play()
                     }
@@ -795,7 +958,7 @@ final class AudioPlayerManager: ObservableObject {
         lastSeekCompletionDate = nil
         syncTimeFromPlayerNow()
 
-        if shouldResume && !radioPaused && (player.rate == 0 || player.timeControlStatus == .paused) {
+        if shouldResume && !playbackPaused && (player.rate == 0 || player.timeControlStatus == .paused) {
             player.play()
         }
 
@@ -871,7 +1034,7 @@ final class AudioPlayerManager: ObservableObject {
             else { return }
             self.isSeekInFlight = false
             self.isSeekingManually = false
-            if shouldResume && !self.radioPaused {
+            if shouldResume && !self.playbackPaused {
                 self.player.play()
                 self.isPlaying = true
             }
@@ -887,7 +1050,7 @@ final class AudioPlayerManager: ObservableObject {
         )
 
         player.replaceCurrentItem(with: localItem)
-        isPlaying = shouldResume && !radioPaused
+        isPlaying = shouldResume && !playbackPaused
         updateNowPlayingInfo()
     }
 
@@ -899,7 +1062,7 @@ final class AudioPlayerManager: ObservableObject {
                   !Task.isCancelled,
                   self.seekRequestID == requestID,
                   self.isPlaying,
-                  !self.radioPaused,
+                  !self.playbackPaused,
                   let item = self.player.currentItem
             else { return }
 
@@ -967,7 +1130,7 @@ final class AudioPlayerManager: ObservableObject {
 
         generation = UUID()
         waiting = false
-        radioPaused = false
+        playbackPaused = false
         listened = 0
         lastPosition = 0
         rewarded = false
@@ -983,11 +1146,17 @@ final class AudioPlayerManager: ObservableObject {
         }
         monitorRadio()
         currentTrack = track
+        retryCount = 0
+        recoveryPosition = nil
+        streamFailed = false
+        routeChanged = false
+        wasPlayingBeforeInterruption = false
         errorMessage = nil
         isLoading = true
         isPlaying = false
         isPlayingFromCache = false
         currentTime = 0
+        monitorPlayback()
         duration = track.duration
         vocalCues.removeAll()
         lyrics = []
@@ -1040,9 +1209,9 @@ final class AudioPlayerManager: ObservableObject {
                 guard !Task.isCancelled else { return }
                 self.isLoading = false
                 self.isPlaying = false
+                self.streamFailed = true
                 self.currentQualityLabel = "加载失败"
                 self.currentShortQualityLabel = "失败"
-                if self.roaming { self.advanceRadio(); return }
                 self.errorMessage = Self.formatDetailedError(error: error, item: nil)
                 HapticManager.shared.notification(.error)
             }
@@ -1072,7 +1241,7 @@ final class AudioPlayerManager: ObservableObject {
         clearItemObservers()
         bindItemLifecycle(item: item, remainingCandidates: [], seekToAfterReady: nil)
         player.replaceCurrentItem(with: item)
-        guard !radioPaused else { return }
+        guard !playbackPaused else { return }
         player.play()
         isPlaying = true
         updateNowPlayingInfo()
@@ -1083,10 +1252,11 @@ final class AudioPlayerManager: ObservableObject {
         seekToAfterReady: TimeInterval?,
         autoPlay: Bool
     ) async {
+        guard !Task.isCancelled else { return }
         guard let current = candidates.first else {
             isLoading = false
             isPlaying = false
-            if roaming { advanceRadio(); return }
+            streamFailed = true
             currentQualityLabel = "播放失败"
             currentShortQualityLabel = "失败"
             if errorMessage == nil {
@@ -1097,6 +1267,7 @@ final class AudioPlayerManager: ObservableObject {
 
         clearItemObservers()
         resetTempLocalStreamState(cancelPrefetch: true)
+        streamFailed = false
         activeCandidateID = current.id
         currentCandidate = current
         currentQualityLabel = current.qualityLabel
@@ -1126,14 +1297,16 @@ final class AudioPlayerManager: ObservableObject {
             item: item,
             remainingCandidates: remaining,
             seekToAfterReady: seekToAfterReady,
-            autoResumeAfterReadySeek: autoPlay && !radioPaused,
+            autoResumeAfterReadySeek: autoPlay && !playbackPaused,
             readySeekRequestID: nil
         )
 
         player.allowsExternalPlayback = false
         player.replaceCurrentItem(with: item)
-        if autoPlay && !radioPaused {
-            player.play()
+        if onlinePlayback && !playbackPaused && recoveryTimer?.isCancelled != false { monitorPlayback() }
+        if autoPlay && !playbackPaused {
+            // Wait for the ready callback to seek before making a restored item audible.
+            if (recoveryPosition ?? 0) <= 0 { player.play() }
             isPlaying = true
         } else {
             player.pause()
@@ -1176,7 +1349,7 @@ final class AudioPlayerManager: ObservableObject {
                             )
                         } else if targetTime > 0 {
                             self.seek(to: targetTime)
-                        } else if autoResumeAfterReadySeek && !self.radioPaused {
+                        } else if autoResumeAfterReadySeek && !self.playbackPaused {
                             self.isSeekInFlight = false
                             self.isSeekingManually = false
                             self.player.play()
@@ -1186,7 +1359,7 @@ final class AudioPlayerManager: ObservableObject {
                         self.seekTimeoutTask?.cancel()
                         self.isSeekInFlight = false
                         self.isSeekingManually = false
-                        if autoResumeAfterReadySeek && !self.radioPaused {
+                        if autoResumeAfterReadySeek && !self.playbackPaused {
                             self.player.play()
                             self.isPlaying = true
                         }
@@ -1208,7 +1381,7 @@ final class AudioPlayerManager: ObservableObject {
                     } else {
                         self.isLoading = false
                         self.isPlaying = false
-                        if self.roaming { self.advanceRadio(); return }
+                        self.streamFailed = true
                         self.errorMessage = detailedReason
                         HapticManager.shared.notification(.error)
                     }
@@ -1225,6 +1398,7 @@ final class AudioPlayerManager: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.player.currentItem === item else { return }
+                guard !self.playbackPaused else { return }
                 if self.sleepTimerOption == .endOfTrack {
                     self.sleepTimerOption = .off
                     self.pause()
@@ -1252,7 +1426,7 @@ final class AudioPlayerManager: ObservableObject {
                 } else {
                     self.isLoading = false
                     self.isPlaying = false
-                    if self.roaming { self.advanceRadio(); return }
+                    self.streamFailed = true
                     self.errorMessage = detailedReason
                     HapticManager.shared.notification(.error)
                 }
@@ -1339,6 +1513,7 @@ final class AudioPlayerManager: ObservableObject {
         timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             Task { @MainActor [weak self] in
                 guard let self, !self.isSeekingManually, !self.isSeekInFlight else { return }
+                if self.recoveryPosition != nil && (self.isLoading || self.player.currentItem == nil) { return }
                 let seconds = time.seconds
                 guard seconds.isFinite, seconds >= 0 else { return }
 
@@ -1449,9 +1624,9 @@ final class AudioPlayerManager: ObservableObject {
                 guard let self else { return }
                 switch type {
                 case .began:
-                    self.wasPlayingBeforeInterruption = self.isPlaying
-                    if self.isPlaying {
+                    if !self.playbackPaused && (self.isPlaying || self.isLoading || self.streamFailed) {
                         self.pause()
+                        self.wasPlayingBeforeInterruption = true
                     }
                 case .ended:
                     if options.contains(.shouldResume), self.wasPlayingBeforeInterruption {
@@ -1495,7 +1670,7 @@ final class AudioPlayerManager: ObservableObject {
                 }
 
                 // AirPlay（如 HomePod）连接、切换或断开时，保持播放意图并立即刷新锁屏 / 控制中心 / HomePod 进度与封面信息
-                if self.isPlaying && !self.radioPaused && self.player.timeControlStatus == .paused {
+                if self.isPlaying && !self.playbackPaused && self.player.timeControlStatus == .paused {
                     self.player.play()
                 }
                 self.refreshNowPlayingInfo()
