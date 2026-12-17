@@ -10,6 +10,7 @@ struct FullPlayerView: View {
     @EnvironmentObject private var cacheManager: AudioCacheManager
 
     @State private var displayTab: PlayerDisplayTab = .artwork
+    @State private var showOptions = false
     @State private var showQueueSheet = false
     @State private var showAddToPlaylist = false
     @State private var showQualitySheet = false
@@ -74,7 +75,7 @@ struct FullPlayerView: View {
                 ZStack {
                     Color.black
                     if let art {
-                        AlbumGlow(url: art, active: player.isPlaying && !reduceMotion && scenePhase == .active)
+                        AlbumGlow(url: art, active: player.isPlaying && !showOptions && !reduceMotion && scenePhase == .active)
                             .id(art).transition(.opacity)
                     }
                     LinearGradient(colors: [.black.opacity(0.34), .black.opacity(0.46), .black.opacity(0.76)],
@@ -84,7 +85,31 @@ struct FullPlayerView: View {
                 .clipped().ignoresSafeArea()
             }
         }
+        .accessibilityHidden(showOptions)
+        .overlay {
+            if showOptions, let track = player.currentTrack {
+                PlayerOptionsMenu(
+                    state: .init(
+                        trackID: track.id,
+                        quality: player.currentQualityLabel,
+                        cached: cacheManager.isCached(track),
+                        percent: cacheManager.downloadProgress[track.id].map { Int($0 * 100) },
+                        timer: player.sleepTimerOption == .off ? "定时关闭" : "定时关闭 · \(player.sleepTimerOption.title)",
+                        mode: player.roaming ? "退出私人漫游" : "播放模式 · \(player.playbackMode.title)",
+                        modeIcon: player.playbackMode.iconName
+                    ),
+                    quality: { showOptions = false; showQualitySheet = true },
+                    download: { showOptions = false; cacheManager.download(track: track) },
+                    cancel: { showOptions = false; cacheManager.cancelDownload(trackID: track.id) },
+                    playlist: { showOptions = false; showAddToPlaylist = true },
+                    timer: { showOptions = false; showSleepTimerDialog = true },
+                    mode: { showOptions = false; player.cyclePlaybackMode() },
+                    dismiss: { showOptions = false }
+                ).equatable()
+            }
+        }
         .onChange(of: player.currentTrack?.id) { _, _ in
+            showOptions = false
             player.cancelManualSeek()
         }
         .onChange(of: scenePhase) { _, newPhase in
@@ -194,23 +219,11 @@ struct FullPlayerView: View {
                             .contentTransition(.symbolEffect(.replace))
                             .frame(width: 36, height: 40)
                     }.accessibilityLabel(library.isFavorite(track) ? "取消收藏" : "收藏")
-                    PlayerOptionsMenu(
-                        state: .init(
-                            trackID: track.id,
-                            quality: player.currentQualityLabel,
-                            cached: cacheManager.isCached(track),
-                            percent: cacheManager.downloadProgress[track.id].map { Int($0 * 100) },
-                            timer: player.sleepTimerOption == .off ? "定时关闭" : "定时关闭 · \(player.sleepTimerOption.title)",
-                            mode: player.roaming ? "退出私人漫游" : "播放模式 · \(player.playbackMode.title)",
-                            modeIcon: player.playbackMode.iconName
-                        ),
-                        quality: { showQualitySheet = true },
-                        download: { cacheManager.download(track: track) },
-                        cancel: { cacheManager.cancelDownload(trackID: track.id) },
-                        playlist: { showAddToPlaylist = true },
-                        timer: { showSleepTimerDialog = true },
-                        mode: { player.cyclePlaybackMode() }
-                    ).equatable()
+                    Button { showOptions = true } label: {
+                        Image(systemName: "ellipsis").font(.headline.bold())
+                            .frame(width: 32, height: 32).pureGlassCircle()
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }.accessibilityLabel("更多")
                 }
             }
             PlaybackQuality {
@@ -329,39 +342,76 @@ private struct PlayerOptionsMenu: View, Equatable {
     }
 
     let state: StateSnapshot
-    let quality, download, cancel, playlist, timer, mode: () -> Void
+    let quality, download, cancel, playlist, timer, mode, dismiss: () -> Void
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.state == rhs.state
     }
 
     var body: some View {
-        Menu {
-            Button(action: quality) {
-                Label(state.quality, systemImage: "waveform")
+        ZStack {
+            Color.black.opacity(0.35).ignoresSafeArea()
+                .onTapGesture(perform: dismiss)
+                .accessibilityHidden(true)
+
+            ViewThatFits(in: .vertical) {
+                rows.fixedSize(horizontal: false, vertical: true)
+                ScrollView { rows }
             }
+            .frame(maxWidth: 340)
+            .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 24))
+            .clipShape(RoundedRectangle(cornerRadius: 24))
+            .padding(18)
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(.isModal)
+            .accessibilityAction(.escape) { dismiss() }
+        }
+        .transaction { $0.disablesAnimations = true }
+    }
+
+    private var rows: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("更多").font(.headline)
+                Spacer()
+                Button(action: dismiss) {
+                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }.accessibilityLabel("关闭菜单")
+            }
+            .padding(.leading, 16)
+            .padding(.trailing, 6)
+            Divider().overlay(Color.white.opacity(0.18))
+            row(state.mode, state.modeIcon, mode)
+            row(state.timer, "moon.zzz", timer)
+            row("添加到歌单", "text.badge.plus", playlist)
             if state.cached {
-                Label("已缓存", systemImage: "checkmark.circle")
+                row("已缓存", "checkmark.circle", {}).disabled(true).opacity(0.7)
             } else if let percent = state.percent {
-                Button("取消缓存 · \(percent)%", action: cancel)
+                row("取消缓存 · \(percent)%", "arrow.down.circle", cancel)
             } else {
-                Button(action: download) {
-                    Label("离线缓存", systemImage: "arrow.down.circle")
-                }
+                row("离线缓存", "arrow.down.circle", download)
             }
-            Button(action: playlist) {
-                Label("添加到歌单", systemImage: "text.badge.plus")
+            row(state.quality, "waveform", quality)
+        }
+        .padding(.vertical, 8)
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+    }
+
+    private func row(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon).frame(width: 26)
+                Text(title).multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Button(action: timer) {
-                Label(state.timer, systemImage: "moon.zzz")
-            }
-            Button(action: mode) {
-                Label(state.mode, systemImage: state.modeIcon)
-            }
-        } label: {
-            Image(systemName: "ellipsis").font(.headline.bold())
-                .frame(width: 32, height: 32).pureGlassCircle()
-        }.accessibilityLabel("更多")
+            .font(.body.weight(.medium))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .contentShape(Rectangle())
+        }
     }
 }
 
