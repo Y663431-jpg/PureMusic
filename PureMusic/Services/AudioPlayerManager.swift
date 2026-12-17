@@ -31,6 +31,12 @@ final class AudioPlayerManager: ObservableObject {
 
     private(set) var vocalCues: [UUID: [VocalCue]] = [:]
 
+    @Published var lyricAdvanceSteps = UserDefaults.standard.integer(forKey: "lyrics.advanceTenths") {
+        didSet { UserDefaults.standard.set(lyricAdvanceSteps, forKey: "lyrics.advanceTenths") }
+    }
+    var lyricAdvance: TimeInterval { Double(lyricAdvanceSteps) / 10 }
+    var displayedLyricTime: TimeInterval { lyricClock + lyricAdvance }
+
     // Read AVPlayer only while drawing the active lyric, without publishing frame updates.
     var lyricClock: TimeInterval {
         if isSeekingManually || isSeekInFlight {
