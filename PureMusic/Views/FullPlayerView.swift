@@ -763,10 +763,10 @@ final class VocalCanvas: UIView {
     private let storage = NSTextStorage()
     private let layout = NSLayoutManager()
     private let container = NSTextContainer(size: .zero)
-    private var identity: UUID?
+    private(set) var identity: UUID?
     private var fontSize: CGFloat = 0
     private var endTime: TimeInterval = 0
-    private var position: TimeInterval?
+    private(set) var position: TimeInterval?
     private var stepped = false
     private var spans: [(NSRange, VocalCue)] = []
     private var regions: [(CGRect, VocalCue)] = []
@@ -866,7 +866,7 @@ final class VocalCanvas: UIView {
     }
 }
 
-private struct SyncedLyrics: View {
+struct SyncedLyrics: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var frame: LyricFrame?
