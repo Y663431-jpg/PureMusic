@@ -736,7 +736,7 @@ private struct SingingLine: View {
     }
 }
 
-private struct VocalText: UIViewRepresentable {
+struct VocalText: UIViewRepresentable {
     let line: LyricLine
     let size: CGFloat
     let cues: [VocalCue]
@@ -759,7 +759,7 @@ private struct VocalText: UIViewRepresentable {
 
 // TextKit lays out both layers once, so soft wraps, ligatures and UTF-16
 // ranges stay identical as the highlight moves from one row to the next.
-private final class VocalCanvas: UIView {
+final class VocalCanvas: UIView {
     private let storage = NSTextStorage()
     private let layout = NSLayoutManager()
     private let container = NSTextContainer(size: .zero)
