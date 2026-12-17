@@ -26,7 +26,6 @@ struct FullPlayerView: View {
 
     @State private var displayTab: PlayerDisplayTab = .artwork
     @State private var showOptions = false
-    @State private var adjustingLyrics = false
     @State private var showQueueSheet = false
     @State private var showAddToPlaylist = false
     @State private var showQualitySheet = false
@@ -257,22 +256,9 @@ struct FullPlayerView: View {
                     .anchorPreference(key: OptionsAnchor.self, value: .bounds) { $0 }
                 }
             }
-            if showingLyrics && !player.lyrics.isEmpty && adjustingLyrics {
-                LyricAdjustment { adjustingLyrics = false }
-            } else {
-                HStack {
-                    PlaybackQuality {
-                        HapticManager.shared.selection()
-                        showQualitySheet = true
-                    }
-                    if showingLyrics && !player.lyrics.isEmpty {
-                        Spacer(minLength: 2)
-                        Button { adjustingLyrics = true } label: {
-                            Text("歌词校准").font(.subheadline.bold()).padding(.horizontal, 10)
-                                .frame(minHeight: 44).contentShape(Rectangle())
-                        }
-                    }
-                }
+            PlaybackQuality {
+                HapticManager.shared.selection()
+                showQualitySheet = true
             }
             if player.roaming {
                 HStack {
@@ -533,44 +519,6 @@ private struct TransportPress: ButtonStyle {
     }
 }
 
-private struct LyricAdjustment: View {
-    @EnvironmentObject private var player: AudioPlayerManager
-    let done: () -> Void
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("全部歌曲").foregroundStyle(.secondary)
-                Spacer()
-                Text(player.lyricAdvanceSteps == 0 ? "原始时间" :
-                    (player.lyricAdvanceSteps > 0 ? "提前 " : "延后 ") +
-                    String(format: "%.1f 秒", abs(player.lyricAdvance)))
-                    .monospacedDigit()
-            }.font(.footnote)
-            HStack(spacing: 0) {
-                Button("提前") { player.lyricAdvanceSteps += 1 }
-                    .disabled(player.lyricAdvanceSteps >= 50)
-                Spacer()
-                Button("延后") { player.lyricAdvanceSteps -= 1 }
-                    .disabled(player.lyricAdvanceSteps <= -50)
-                Spacer()
-                Button("重置") { player.lyricAdvanceSteps = 0 }
-                Spacer()
-                Button("完成", action: done)
-            }
-            .buttonStyle(LyricAdjustmentButton())
-        }
-    }
-}
-
-private struct LyricAdjustmentButton: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.subheadline.bold())
-            .padding(.horizontal, 6).frame(minWidth: 48, minHeight: 44)
-            .contentShape(Rectangle()).opacity(configuration.isPressed ? 0.55 : 1)
-    }
-}
-
 private struct PlaybackQuality: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var source: AudioSourceManager
@@ -781,7 +729,7 @@ private struct SingingLine: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !active || !player.isPlaying || player.vocalCues[line.id]?.isEmpty != false)) { _ in
             VocalText(line: line, size: size, cues: player.vocalCues[line.id] ?? [],
-                      end: end, position: active ? player.displayedLyricTime : nil, stepped: reduceMotion)
+                      end: end, position: active ? player.lyricClock : nil, stepped: reduceMotion)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(line.text)
@@ -923,7 +871,7 @@ struct SyncedLyrics: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var frame: LyricFrame?
     private var liveFrame: LyricFrame {
-        LyricFrame.read(player.lyrics, at: player.displayedLyricTime, playing: player.isPlaying)
+        LyricFrame.read(player.lyrics, at: player.lyricClock, playing: player.isPlaying)
     }
     private var activeIndex: Int { frame?.active ?? player.currentLyricIndex }
     private var targetIndex: Int { frame?.target ?? player.currentLyricIndex }
@@ -976,7 +924,6 @@ struct SyncedLyrics: View {
                             catch { return }
                         }
                     }
-                    .onChange(of: player.lyricAdvanceSteps) { _, _ in frame = liveFrame }
                     .onChange(of: player.currentTime) { _, _ in
                         if !player.isPlaying { frame = liveFrame }
                     }
@@ -997,7 +944,7 @@ struct SyncedLyrics: View {
         let index = targetIndex
         let lines = player.lyrics
         guard !browsing, lines.indices.contains(index) else { return }
-        let duration = min(LyricFrame.duration(lines, index), max(0, lines[index].time - player.displayedLyricTime))
+        let duration = min(LyricFrame.duration(lines, index), max(0, lines[index].time - player.lyricClock))
         withAnimation(reduceMotion || !animate || duration < 0.035 ? nil : .easeOut(duration: duration)) {
             proxy.scrollTo(index, anchor: UnitPoint(x: 0.5, y: 0.34))
         }
@@ -1008,7 +955,7 @@ struct SyncedLyrics: View {
         return Button {
             resumeTask?.cancel()
             HapticManager.shared.selection()
-            player.seek(to: max(0, line.time - player.lyricAdvance))
+            player.seek(to: max(0, line.time))
             browsing = false
         } label: {
             SingingLine(line: line, active: distance == 0,
