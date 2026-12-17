@@ -65,6 +65,42 @@ final class LyricTests: XCTestCase {
         XCTAssertLessThan(worst, 0.15)
         XCTAssertLessThan(highlightError, 0.15)
         XCTAssertGreaterThan(samples, 50)
+        manager.runFixture(false)
+        let original = manager.lyricAdvanceSteps
+        defer { manager.lyricAdvanceSteps = original }
+        for steps in [-6, 4, 0] {
+            manager.lyricAdvanceSteps = steps
+            try await Task.sleep(for: .milliseconds(220))
+            let row = try XCTUnwrap(active(host.view))
+            let expected = manager.lyricClock + Double(steps) / 10
+            XCTAssertEqual(try XCTUnwrap(row.position), expected, accuracy: 0.06)
+            XCTAssertEqual(row.identity, result.syncedLines[min(11, Int(expected * 2))].id)
+        }
+    }
+
+    func testOffsetTags() throws {
+        let early = try XCTUnwrap(LRCParser.parse("[offset:+450]\n[00:02.50]测试").first)
+        let late = try XCTUnwrap(LRCParser.parse("[00:02.50]测试\n[offset:-300]").first)
+        XCTAssertEqual(early.time, 2.05, accuracy: 0.001)
+        XCTAssertEqual(late.time, 2.8, accuracy: 0.001)
+        let result = try XCTUnwrap(VocalParser.parse("[offset:400]\n[1000,500](0,300)唱", relative: true))
+        let line = try XCTUnwrap(result.syncedLines.first)
+        XCTAssertEqual(line.time, 0.6, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(result.timings[line.id]?.first).start, 0.6, accuracy: 0.001)
+    }
+
+    func testMatchDifferentVersions() throws {
+        let native = LRCParser.parse("[00:01]第一句\n[00:02]第二句\n[00:03]第三句\n[00:04]第四句")
+        let raw = "[1800,500](1800,500)第一句\n[2800,500](2800,500)第二句\n[3800,500](3800,500)第三句\n[4800,500](4800,500)第四句"
+        let other = try XCTUnwrap(VocalParser.parse(raw, relative: false))
+        let aligned = LyricsService.align(native, with: other)
+        XCTAssertEqual(aligned.timings.count, 4)
+        for line in aligned.syncedLines {
+            let start = try XCTUnwrap(aligned.timings[line.id]?.first).start
+            XCTAssertEqual(start, line.time, accuracy: 0.001)
+        }
+        let unrelated = LRCParser.parse("[00:01]第一句\n[00:04]第二句\n[00:08]第三句\n[00:10]第四句")
+        XCTAssertTrue(LyricsService.align(unrelated, with: other).timings.isEmpty)
     }
 
     func testEarlyScrollWithoutEarlyHighlight() {
