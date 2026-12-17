@@ -18,6 +18,7 @@ enum VocalParser {
         guard let header = try? NSRegularExpression(pattern: #"^\[(\d+),(\d+)\]"#),
               let token = try? NSRegularExpression(pattern: #"\((\d+),(\d+)(?:,\d+)?\)(.*?)(?=\(\d+,\d+(?:,\d+)?\)|$)"#)
         else { return nil }
+        let advance = LRCParser.advance(in: raw)
         var lines: [LyricLine] = []
         var timings: [UUID: [VocalCue]] = [:]
         for row in raw.components(separatedBy: .newlines) {
@@ -31,11 +32,11 @@ enum VocalParser {
                 guard !word.isEmpty,
                       let ms = Double(text.substring(with: part.range(at: 1))),
                       let length = Double(text.substring(with: part.range(at: 2))) else { continue }
-                let start = (relative ? base + ms : ms) / 1000
+                let start = (relative ? base + ms : ms) / 1000 - advance
                 cues.append(VocalCue(start: start, duration: max(0.01, length / 1000), text: word))
             }
             guard !cues.isEmpty else { continue }
-            let line = LyricLine(time: base / 1000, text: cues.map(\.text).joined())
+            let line = LyricLine(time: base / 1000 - advance, text: cues.map(\.text).joined())
             lines.append(line)
             timings[line.id] = cues
         }
@@ -81,11 +82,44 @@ actor LyricsService {
         return LyricsFetchResult(syncedLines: lines, plainLyrics: nil, sourceLabel: "网易云同步歌词")
     }
 
+    // Preserve the local recording's timestamps. Borrow word cues only for
+    // matching text with a consistent alignment across the song.
+    static func align(_ native: [LyricLine], with other: LyricsFetchResult) -> LyricsFetchResult {
+        let fallback = LyricsFetchResult(syncedLines: native, plainLyrics: nil, sourceLabel: "酷我同步歌词")
+        guard !other.timings.isEmpty else { return fallback }
+        func key(_ line: LyricLine) -> String {
+            line.text.filter { !$0.isWhitespace && !$0.isPunctuation }.lowercased()
+        }
+        let candidates = Dictionary(grouping: other.syncedLines, by: key)
+        let groups = Dictionary(grouping: native, by: key)
+        let deltas = native.compactMap { line -> Double? in
+            let k = key(line)
+            guard k.count >= 3, groups[k]?.count == 1, let rows = candidates[k], rows.count == 1 else { return nil }
+            return line.time - rows[0].time
+        }.sorted()
+        guard deltas.count >= 3 else { return fallback }
+        let shift = deltas[deltas.count / 2]
+        guard deltas.filter({ abs($0 - shift) < 0.35 }).count * 4 >= deltas.count * 3 else { return fallback }
+        var timings: [UUID: [VocalCue]] = [:]
+        for line in native {
+            let expected = line.time - shift
+            guard let match = candidates[key(line)]?.min(by: { abs($0.time - expected) < abs($1.time - expected) }),
+                  abs(match.time - expected) < 0.35,
+                  let cues = other.timings[match.id], cues.map(\.text).joined() == line.text else { continue }
+            timings[line.id] = cues.map {
+                VocalCue(start: $0.start + (line.time - match.time), duration: $0.duration, text: $0.text)
+            }
+        }
+        guard !timings.isEmpty else { return fallback }
+        return LyricsFetchResult(syncedLines: native, plainLyrics: nil, sourceLabel: "酷我同步 · 网易云逐字", timings: timings)
+    }
+
     func fetchLyrics(for track: Track) async -> LyricsFetchResult {
         if let cached = cache[track.id] {
             return cached
         }
 
+        async let native: [LyricLine] = track.sourceID == "kuwo" ? aggregator.fetchKuwoLyrics(rid: track.songId) : []
         var id: String?
         if track.sourceID == "netease" {
             id = track.songId
@@ -95,11 +129,14 @@ actor LyricsService {
             id = match.songId
         }
         if let id {
-            if let result = await timedLyrics(id) {
+            if let timed = await timedLyrics(id) {
+                let lines = await native
+                let result = lines.isEmpty ? timed : Self.align(lines, with: timed)
                 cache[track.id] = result
                 return result
             }
-            let lines = await aggregator.fetchNeteaseLyrics(songId: id)
+            let original = await native
+            let lines = original.isEmpty ? await aggregator.fetchNeteaseLyrics(songId: id) : []
             if !lines.isEmpty {
                 let result = LyricsFetchResult(syncedLines: lines, plainLyrics: nil, sourceLabel: "网易云同步歌词")
                 cache[track.id] = result
@@ -109,7 +146,7 @@ actor LyricsService {
 
         // 2. 其次尝试酷我官方同步歌词
         if track.sourceID == "kuwo" {
-            let kuwoLines = await aggregator.fetchKuwoLyrics(rid: track.songId)
+            let kuwoLines = await native
             if !kuwoLines.isEmpty {
                 let res = LyricsFetchResult(syncedLines: kuwoLines, plainLyrics: nil, sourceLabel: "酷我同步歌词")
                 cache[track.id] = res
