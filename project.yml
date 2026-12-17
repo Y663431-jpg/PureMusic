@@ -29,7 +29,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.personal.puremusic
         INFOPLIST_KEY_CFBundleDisplayName: Sonir
         MARKETING_VERSION: "3.0.0"
-        CURRENT_PROJECT_VERSION: "8"
+        CURRENT_PROJECT_VERSION: "9"
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: PureMusic/Resources/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -41,11 +41,25 @@ targets:
           - "$(inherited)"
           - "@executable_path/Frameworks"
 
+  PureMusicTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [PureMusicTests]
+    dependencies:
+      - target: PureMusic
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.personal.puremusic.tests
+
 schemes:
   PureMusic:
     build:
       targets:
         PureMusic: all
+    test:
+      targets:
+        - PureMusicTests
     run:
       config: Debug
     archive:
