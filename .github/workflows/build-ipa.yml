@@ -5,7 +5,8 @@ on:
     branches:
       - main
       - master
-      - "fix/lyric-clock-tests"
+      - "fix/lyric-source-sync"
+
   workflow_dispatch:
     inputs:
       alternate_runner:
