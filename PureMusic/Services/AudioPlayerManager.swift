@@ -252,6 +252,21 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
+    #if DEBUG
+    init(testItem: AVPlayerItem, lyrics result: LyricsFetchResult) {
+        currentTrack = Track(songId: "fixture", title: "节拍", artist: "测试", coverURLString: "", duration: 6)
+        lyrics = result.syncedLines
+        vocalCues = result.timings
+        player.replaceCurrentItem(with: testItem)
+        addPeriodicTimeObserver()
+    }
+
+    func runFixture(_ play: Bool) {
+        isPlaying = play
+        if play { player.play() } else { player.pause() }
+    }
+    #endif
+
     private init() {
         player.automaticallyWaitsToMinimizeStalling = true
         // 禁止将 127.0.0.1 本地代理地址或需自定义 Header 的直链移交给外部 AirPlay 设备拉取，
