@@ -44,7 +44,7 @@ struct RadioCard: View {
                     Text("猜你喜欢 · 私人漫游").font(.headline).minimumScaleFactor(0.8)
                     Text(subtitle).font(.caption).foregroundStyle(.secondary)
                 }
-                .lineLimit(1)
+                .lineLimit(2)
                 Spacer(minLength: 0)
                 Group {
                     if player.preparingRadio { ProgressView() }
@@ -53,7 +53,7 @@ struct RadioCard: View {
                 .font(.title2).frame(width: 48, height: 48)
                 .pureGlassCircle(tint: .accentColor)
             }
-            .padding(.horizontal, 14).padding(.vertical, 18).pureGlassCard(cornerRadius: 22, interactive: true)
+            .padding(.horizontal, 14).padding(.vertical, 12).pureGlassCard(cornerRadius: 22, interactive: true)
         }
         .buttonStyle(.plain)
         .disabled(player.preparingRadio)

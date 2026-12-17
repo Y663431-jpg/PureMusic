@@ -192,33 +192,22 @@ struct TrackRowView: View {
                 Text(track.title)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(isActive ? Color.accentColor : Color.primary)
-                    .lineLimit(1)
+                    .lineLimit(2)
 
-                HStack(spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if cacheManager.isCached(track) {
                         Image(systemName: "arrow.down.circle.fill")
                             .font(.caption2)
                             .foregroundStyle(.green)
                     }
-                    Text(track.artist)
+                    let detail = subtitleSuffix?.isEmpty == false ? subtitleSuffix : (track.duration > 0 ? track.formattedDuration : nil)
+                    Text([track.artist, detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
-
-                    if let suffix = subtitleSuffix, !suffix.isEmpty {
-                        Text("· \(suffix)")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    } else if track.duration > 0 {
-                        Text("· \(track.formattedDuration)")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
+                        .lineLimit(2)
                 }
             }
-
-            Spacer(minLength: 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if let progress = cacheManager.downloadProgress[track.id] {
                 ProgressView(value: progress)
@@ -275,9 +264,10 @@ struct TrackRowView: View {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(.secondary)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
+            .accessibilityLabel("更多歌曲操作")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
