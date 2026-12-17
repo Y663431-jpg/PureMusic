@@ -24,6 +24,11 @@ final class LyricTests: XCTestCase {
             return "[\(ms),500](\(ms),250,0)节(\(ms+250),250,0)拍"
         }.joined(separator: "\n")
         let result = try XCTUnwrap(VocalParser.parse(raw, relative: false))
+        // An upgrade from build 10 must not inherit its manual shift.
+        let legacyKey = "lyrics.advanceTenths"
+        let previous = UserDefaults.standard.object(forKey: legacyKey)
+        UserDefaults.standard.set(7, forKey: legacyKey)
+        defer { UserDefaults.standard.set(previous, forKey: legacyKey) }
         let manager = AudioPlayerManager(testItem: AVPlayerItem(url: url), lyrics: result)
         let host = UIHostingController(rootView: SyncedLyrics().environmentObject(manager))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -66,16 +71,11 @@ final class LyricTests: XCTestCase {
         XCTAssertLessThan(highlightError, 0.15)
         XCTAssertGreaterThan(samples, 50)
         manager.runFixture(false)
-        let original = manager.lyricAdvanceSteps
-        defer { manager.lyricAdvanceSteps = original }
-        for steps in [-6, 4, 0] {
-            manager.lyricAdvanceSteps = steps
-            try await Task.sleep(for: .milliseconds(220))
-            let row = try XCTUnwrap(active(host.view))
-            let expected = manager.lyricClock + Double(steps) / 10
-            XCTAssertEqual(try XCTUnwrap(row.position), expected, accuracy: 0.06)
-            XCTAssertEqual(row.identity, result.syncedLines[min(11, Int(expected * 2))].id)
-        }
+        try await Task.sleep(for: .milliseconds(220))
+        let row = try XCTUnwrap(active(host.view))
+        let expected = manager.lyricClock
+        XCTAssertEqual(try XCTUnwrap(row.position), expected, accuracy: 0.06)
+        XCTAssertEqual(row.identity, result.syncedLines[min(11, Int(expected * 2))].id)
     }
 
     func testOffsetTags() throws {
