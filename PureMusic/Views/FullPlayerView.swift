@@ -194,33 +194,23 @@ struct FullPlayerView: View {
                             .contentTransition(.symbolEffect(.replace))
                             .frame(width: 36, height: 40)
                     }.accessibilityLabel(library.isFavorite(track) ? "取消收藏" : "收藏")
-                    Menu {
-                        Button { showQualitySheet = true } label: {
-                            Label(player.currentQualityLabel, systemImage: "waveform")
-                        }
-                        if cacheManager.isCached(track) {
-                            Label("已缓存", systemImage: "checkmark.circle")
-                        } else if let progress = cacheManager.downloadProgress[track.id] {
-                            Button("取消缓存 · \(Int(progress * 100))%") { cacheManager.cancelDownload(trackID: track.id) }
-                        } else {
-                            Button { cacheManager.download(track: track) } label: {
-                                Label("离线缓存", systemImage: "arrow.down.circle")
-                            }
-                        }
-                        Button { showAddToPlaylist = true } label: {
-                            Label("添加到歌单", systemImage: "text.badge.plus")
-                        }
-                        Button { showSleepTimerDialog = true } label: {
-                            Label("定时关闭 · \(player.sleepTimerOption.title)", systemImage: "moon.zzz")
-                        }
-                        Button { player.cyclePlaybackMode() } label: {
-                            Label(player.roaming ? "退出私人漫游" : "播放模式 · \(player.playbackMode.title)",
-                                  systemImage: player.playbackMode.iconName)
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis").font(.headline.bold())
-                            .frame(width: 32, height: 32).pureGlassCircle()
-                    }.accessibilityLabel("更多")
+                    PlayerOptionsMenu(
+                        state: .init(
+                            trackID: track.id,
+                            quality: player.currentQualityLabel,
+                            cached: cacheManager.isCached(track),
+                            percent: cacheManager.downloadProgress[track.id].map { Int($0 * 100) },
+                            timer: player.sleepTimerOption == .off ? "定时关闭" : "定时关闭 · \(player.sleepTimerOption.title)",
+                            mode: player.roaming ? "退出私人漫游" : "播放模式 · \(player.playbackMode.title)",
+                            modeIcon: player.playbackMode.iconName
+                        ),
+                        quality: { showQualitySheet = true },
+                        download: { cacheManager.download(track: track) },
+                        cancel: { cacheManager.cancelDownload(trackID: track.id) },
+                        playlist: { showAddToPlaylist = true },
+                        timer: { showSleepTimerDialog = true },
+                        mode: { player.cyclePlaybackMode() }
+                    ).equatable()
                 }
             }
             PlaybackQuality {
@@ -325,6 +315,55 @@ struct FullPlayerView: View {
 }
 
 // MARK: - 音质轨道详情与切换弹窗
+
+// Keep playback clock updates out of the presented system menu.
+private struct PlayerOptionsMenu: View, Equatable {
+    struct StateSnapshot: Equatable {
+        let trackID: String
+        let quality: String
+        let cached: Bool
+        let percent: Int?
+        let timer: String
+        let mode: String
+        let modeIcon: String
+    }
+
+    let state: StateSnapshot
+    let quality, download, cancel, playlist, timer, mode: () -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.state == rhs.state
+    }
+
+    var body: some View {
+        Menu {
+            Button(action: quality) {
+                Label(state.quality, systemImage: "waveform")
+            }
+            if state.cached {
+                Label("已缓存", systemImage: "checkmark.circle")
+            } else if let percent = state.percent {
+                Button("取消缓存 · \(percent)%", action: cancel)
+            } else {
+                Button(action: download) {
+                    Label("离线缓存", systemImage: "arrow.down.circle")
+                }
+            }
+            Button(action: playlist) {
+                Label("添加到歌单", systemImage: "text.badge.plus")
+            }
+            Button(action: timer) {
+                Label(state.timer, systemImage: "moon.zzz")
+            }
+            Button(action: mode) {
+                Label(state.mode, systemImage: state.modeIcon)
+            }
+        } label: {
+            Image(systemName: "ellipsis").font(.headline.bold())
+                .frame(width: 32, height: 32).pureGlassCircle()
+        }.accessibilityLabel("更多")
+    }
+}
 
 private struct AlbumGlow: View {
     let url: URL
