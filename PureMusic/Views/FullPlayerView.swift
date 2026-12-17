@@ -727,7 +727,7 @@ private struct SingingLine: View {
     let end: TimeInterval
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !active || !player.isPlaying)) { _ in
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !active || !player.isPlaying || player.vocalCues[line.id]?.isEmpty != false)) { _ in
             VocalText(line: line, size: size, cues: player.vocalCues[line.id] ?? [],
                       end: end, position: active ? player.lyricClock : nil, stepped: reduceMotion)
         }
@@ -798,17 +798,8 @@ private final class VocalCanvas: UIView {
                 .foregroundColor: UIColor.white,
                 .paragraphStyle: paragraph
             ]))
-            var cues = model.cues
-            if cues.isEmpty {
-                let characters = Array(model.line.text)
-                let count = Double(max(1, characters.count))
-                let limit = min(9.0, max(2.4, count * 0.42))
-                let duration = min(limit, max(0.1, model.end - model.line.time)) / count
-                cues = characters.enumerated().map { index, character in
-                    VocalCue(start: model.line.time + Double(index) * duration,
-                             duration: duration, text: String(character))
-                }
-            }
+            // Plain LRC has no word times. Show the complete line at its timestamp.
+            let cues = model.cues
             var offset = 0
             spans = cues.map { cue in
                 let length = cue.text.utf16.count
@@ -855,7 +846,7 @@ private final class VocalCanvas: UIView {
         guard bounds.width > 0, let context = UIGraphicsGetCurrentContext() else { return }
         measure(bounds.width)
         let all = layout.glyphRange(for: container)
-        guard let position else {
+        guard let position, !regions.isEmpty else {
             layout.drawGlyphs(forGlyphRange: all, at: .zero)
             return
         }
@@ -878,8 +869,12 @@ private final class VocalCanvas: UIView {
 private struct SyncedLyrics: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var displayedIndex: Int?
-    private var activeIndex: Int { displayedIndex ?? player.currentLyricIndex }
+    @State private var frame: LyricFrame?
+    private var liveFrame: LyricFrame {
+        LyricFrame.read(player.lyrics, at: player.lyricClock, playing: player.isPlaying)
+    }
+    private var activeIndex: Int { frame?.active ?? player.currentLyricIndex }
+    private var targetIndex: Int { frame?.target ?? player.currentLyricIndex }
     @State private var browsing = false
     @State private var resumeTask: Task<Void, Never>?
 
@@ -916,21 +911,25 @@ private struct SyncedLyrics: View {
                             }
                         })
                     .onDisappear { resumeTask?.cancel() }
-                    .onAppear { proxy.scrollTo(activeIndex, anchor: UnitPoint(x: 0.5, y: 0.34)) }
+                    .onAppear {
+                        frame = liveFrame
+                        proxy.scrollTo(targetIndex, anchor: UnitPoint(x: 0.5, y: 0.34))
+                    }
                     .task(id: player.isPlaying) {
-                        guard player.isPlaying else {
-                            displayedIndex = nil
-                            return
-                        }
-                        // Read the audio clock locally. Only publish a change at a line boundary.
                         while !Task.isCancelled {
-                            let index = lineIndex(at: player.lyricClock + 0.10)
-                            if displayedIndex != index { displayedIndex = index }
-                            do { try await Task.sleep(for: .milliseconds(40)) }
+                            let sample = liveFrame
+                            if frame != sample { frame = sample }
+                            if !player.isPlaying { return }
+                            do { try await Task.sleep(for: .milliseconds(16)) }
                             catch { return }
                         }
                     }
-                    .onChange(of: activeIndex) { _, _ in follow(proxy) }
+                    .onChange(of: player.currentTime) { _, _ in
+                        if !player.isPlaying { frame = liveFrame }
+                    }
+                    .onChange(of: targetIndex) { before, after in
+                        follow(proxy, animate: after == before + 1 && player.isPlaying)
+                    }
                     .onChange(of: browsing) { _, _ in follow(proxy) }
                 }
             } else if let plain = player.plainLyrics, !plain.isEmpty {
@@ -941,23 +940,12 @@ private struct SyncedLyrics: View {
         }
     }
 
-    private func lineIndex(at time: TimeInterval) -> Int {
+    private func follow(_ proxy: ScrollViewProxy, animate: Bool = true) {
+        let index = targetIndex
         let lines = player.lyrics
-        var low = 0, high = lines.count
-        while low < high {
-            let mid = (low + high) / 2
-            if lines[mid].time <= time { low = mid + 1 } else { high = mid }
-        }
-        return max(0, low - 1)
-    }
-
-    private func follow(_ proxy: ScrollViewProxy) {
-        let index = activeIndex
-        guard !browsing, player.lyrics.indices.contains(index) else { return }
-        let next = index + 1
-        let gap = next < player.lyrics.count ? player.lyrics[next].time - player.lyrics[index].time : 1
-        let duration = min(0.36, max(0.12, gap * 0.65))
-        withAnimation(reduceMotion ? nil : .smooth(duration: duration)) {
+        guard !browsing, lines.indices.contains(index) else { return }
+        let duration = min(LyricFrame.duration(lines, index), max(0, lines[index].time - player.lyricClock))
+        withAnimation(reduceMotion || !animate || duration < 0.035 ? nil : .easeOut(duration: duration)) {
             proxy.scrollTo(index, anchor: UnitPoint(x: 0.5, y: 0.34))
         }
     }
@@ -978,7 +966,6 @@ private struct SyncedLyrics: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 13)
                 .opacity(distance == 0 ? 1 : browsing ? 0.74 : 0.42)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: distance == 0)
                 .contentShape(Rectangle())
         }
     }
