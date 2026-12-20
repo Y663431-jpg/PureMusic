@@ -23,6 +23,7 @@ final class ImageMemoryCache {
 struct ArtworkView: View {
     let url: URL?
     var cornerRadius: CGFloat = 12
+    var fallbackURLs: [URL] = []
     @State private var loadedImage: UIImage?
 
     var body: some View {
@@ -51,33 +52,30 @@ struct ArtworkView: View {
             .clipped()
             .clipShape(shape)
             .contentShape(shape)
-            .task(id: url?.absoluteString) {
+            .task(id: [url].compactMap { $0 } + fallbackURLs) {
                 await loadArtwork()
             }
     }
 
     private func loadArtwork() async {
-        guard let url else {
-            loadedImage = nil
-            return
-        }
-
-        let key = url.absoluteString
-        if let cached = ImageMemoryCache.shared.image(forKey: key) {
-            loadedImage = cached
-            return
-        }
-
-        var request = URLRequest(url: url)
-        request.setValue(DomesticMusicAggregatorSource.browserUserAgent, forHTTPHeaderField: "User-Agent")
-
-        guard let (data, _) = try? await URLSession.shared.data(for: request),
-              let image = UIImage(data: data)
-        else { return }
-
-        ImageMemoryCache.shared.insert(image, forKey: key)
-        if !Task.isCancelled {
+        loadedImage = nil
+        for candidate in [url].compactMap({ $0 }) + fallbackURLs {
+            guard !Task.isCancelled else { return }
+            let key = candidate.absoluteString
+            if let cached = ImageMemoryCache.shared.image(forKey: key) {
+                loadedImage = cached
+                return
+            }
+            var request = URLRequest(url: candidate)
+            if !fallbackURLs.isEmpty { request.timeoutInterval = 6 }
+            request.setValue(DomesticMusicAggregatorSource.browserUserAgent, forHTTPHeaderField: "User-Agent")
+            guard let (data, response) = try? await URLSession.shared.data(for: request),
+                  !Task.isCancelled,
+                  (200..<300).contains((response as? HTTPURLResponse)?.statusCode ?? 200),
+                  let image = UIImage(data: data) else { continue }
+            ImageMemoryCache.shared.insert(image, forKey: key)
             loadedImage = image
+            return
         }
     }
 }

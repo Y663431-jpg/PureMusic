@@ -139,12 +139,20 @@ final class FeaturedStore: ObservableObject {
 private struct MixCover: View {
     let tracks: [Track]
     let daily: Bool
+    private var coverCandidates: [URL] {
+        var seen = Set<URL>()
+        let urls = tracks.compactMap(\.coverURL).filter { seen.insert($0).inserted }
+        let albums = urls.filter { !$0.path.contains("/starheads/") }
+        let artists = urls.filter { $0.path.contains("/starheads/") }
+        // Keep one retry for a portrait if the album CDN is unavailable.
+        let preferred = Array(albums.prefix(artists.isEmpty ? 5 : 4))
+        return preferred + Array(artists.prefix(5 - preferred.count))
+    }
 
     var body: some View {
-        let urls = tracks.compactMap(\.coverURL)
-        let url = urls.first { !$0.absoluteString.contains("/starheads/") } ?? urls.first
-        ArtworkView(url: url, cornerRadius: 16)
-            .id(url)
+        let urls = coverCandidates
+        ArtworkView(url: urls.first, cornerRadius: 16, fallbackURLs: Array(urls.dropFirst()))
+            .id(urls)
             .aspectRatio(1, contentMode: .fit)
             .overlay(alignment: .bottomLeading) {
                 if daily {
