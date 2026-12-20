@@ -69,7 +69,7 @@ struct PersonalRadioService {
 
     // Keep the original Netease ID for synchronized lyrics and the existing
     // lossless resolver, which checks Kuwo FLAC before Netease 320K.
-    private func chart(_ id: Int) async -> [Track] {
+    func chart(_ id: Int) async -> [Track] {
         guard let url = URL(string: "https://music.163.com/api/playlist/detail?id=\(id)") else { return [] }
         var request = URLRequest(url: url, timeoutInterval: 8)
         request.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")

@@ -23,6 +23,8 @@ struct HomeView: View {
         "邓紫棋", "毛不易", "告五人", "Taylor Swift"
     ]
 
+    @StateObject private var mixes = FeaturedStore()
+    @Environment(\.scenePhase) private var phase
     @State private var searching = false
     @State private var request: Task<Void, Never>?
     @State private var picks: [Track] = []
@@ -42,8 +44,12 @@ struct HomeView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 if !searching && !typeSize.isAccessibilitySize {
-                    Text("主页").font(.title.bold()).accessibilityAddTraits(.isHeader)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 5) {
+                        Text("主页").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        Image(systemName: "waveform").foregroundStyle(.pink)
+                        Text("Sonir").font(.title3.bold())
+                    }
                         .padding(.horizontal, 18).padding(.vertical, 6)
                 }
                 searchBar.padding(.horizontal, 18).padding(.bottom, 10)
@@ -63,6 +69,8 @@ struct HomeView: View {
             .task(id: refreshID) {
                 if loadedID != refreshID { await loadPicks() }
             }
+            .onChange(of: phase) { _, value in if value == .active { mixes.checkDate() } }
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in mixes.checkDate() }
             .onChange(of: keyword) { _, _ in performSearch(reset: true, delayed: true) }
             .onChange(of: searchChannel) { _, _ in performSearch(reset: true) }
         }
@@ -71,7 +79,6 @@ struct HomeView: View {
     private var searchBar: some View {
         HStack(spacing: 12) {
             HStack(spacing: 10) {
-                if !searching { Spacer(minLength: 0) }
                 Image(systemName: "magnifyingglass").font(.title3.weight(.medium))
                 if searching {
                     TextField("搜索歌曲、歌手…", text: $keyword)
@@ -129,6 +136,8 @@ struct HomeView: View {
             LazyVStack(alignment: .leading, spacing: 18) {
                 RadioCard(showFullPlayer: $showFullPlayer, preview: featured.first)
                     .padding(.horizontal, 18)
+
+                MixShelf(store: mixes, showFullPlayer: $showFullPlayer)
 
                 if !library.recentTracks.isEmpty {
                     VStack(alignment: .leading, spacing: 12) {

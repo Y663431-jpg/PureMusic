@@ -26,20 +26,17 @@ struct RadioCard: View {
         } label: {
             HStack(spacing: 12) {
                 let cover = player.currentTrack ?? library.favorites.first ?? library.recentTracks.first ?? preview
-                if let url = cover?.coverURL {
-                    ZStack {
-                        ArtworkView(url: url).id(url).transition(.opacity)
-                    }
-                    .frame(width: 64, height: 64)
-                    .animation(.easeInOut(duration: 0.4), value: url)
-                } else {
-                    Image(systemName: "waveform")
-                        .font(.title).foregroundStyle(.white)
-                        .frame(width: 64, height: 64)
-                        .background(LinearGradient(colors: [.purple, .indigo, .blue],
-                                                   startPoint: .topLeading, endPoint: .bottomTrailing),
-                                    in: RoundedRectangle(cornerRadius: 13))
+                ZStack {
+                    ArtworkView(url: preview?.coverURL ?? cover?.coverURL, cornerRadius: 11)
+                        .frame(width: 61, height: 61)
+                        .rotationEffect(.degrees(-10)).offset(x: -8, y: -4)
+                    ArtworkView(url: cover?.coverURL, cornerRadius: 12)
+                        .id(cover?.coverURL).frame(width: 64, height: 64)
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.25)))
+                        .offset(x: 5, y: 4)
                 }
+                .frame(width: 78, height: 78)
+                .animation(.easeInOut(duration: 0.4), value: cover?.id)
                 VStack(alignment: .leading, spacing: 6) {
                     Text("猜你喜欢 · 私人漫游").font(.headline).minimumScaleFactor(0.8)
                     Text(subtitle).font(.caption).foregroundStyle(.secondary)
@@ -51,9 +48,10 @@ struct RadioCard: View {
                     else { Image(systemName: player.roaming && player.isPlaying ? "pause.fill" : "play.fill") }
                 }
                 .font(.title2).frame(width: 48, height: 48)
-                .pureGlassCircle(tint: .accentColor)
+                .foregroundStyle(.black)
+                .background(.white.opacity(0.93), in: Circle())
             }
-            .padding(.horizontal, 14).padding(.vertical, 12).pureGlassCard(cornerRadius: 22, interactive: true)
+            .padding(.horizontal, 14).padding(.vertical, 12).pureGlassCard(cornerRadius: 24, tint: Color.pink.opacity(0.38), interactive: true)
         }
         .buttonStyle(.plain)
         .disabled(player.preparingRadio)

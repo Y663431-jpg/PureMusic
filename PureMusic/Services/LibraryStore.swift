@@ -86,6 +86,14 @@ final class LibraryStore: ObservableObject {
         return playlist
     }
 
+    func saveMix(name: String, tracks: [Track]) {
+        guard !tracks.isEmpty else { return }
+        if playlists.contains(where: { $0.name == name && $0.tracks.map(\.id) == tracks.map(\.id) }) { return }
+        playlists.insert(Playlist(name: name, tracks: tracks), at: 0)
+        HapticManager.shared.notification(.success)
+        save()
+    }
+
     func renamePlaylist(_ playlistID: UUID, newName: String) {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,

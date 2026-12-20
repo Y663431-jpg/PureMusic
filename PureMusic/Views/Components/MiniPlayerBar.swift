@@ -32,6 +32,13 @@ struct MiniPlayerBar: View {
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
+                                    if !player.isLoading && player.currentShortQualityLabel != "音质" {
+                                        Text(player.currentShortQualityLabel)
+                                            .font(.caption2.weight(.medium))
+                                            .lineLimit(1).padding(.horizontal, 4).padding(.vertical, 1)
+                                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(.secondary, lineWidth: 0.7))
+                                            .layoutPriority(1)
+                                    }
                                 }
                             }
 
@@ -93,7 +100,7 @@ struct MiniPlayerBar: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 4)
             }
-            .pureGlassCard(cornerRadius: 22, interactive: true)
+            .pureGlassCard(cornerRadius: 24, tint: Color.pink.opacity(0.14), interactive: true)
             .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
