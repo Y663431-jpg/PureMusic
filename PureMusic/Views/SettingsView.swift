@@ -13,7 +13,7 @@ struct SettingsView: View {
     @EnvironmentObject private var haptics: HapticManager
 
     @AppStorage("player.motionStrength") private var motionStrength: PlayerMotionStrength = .standard
-    @AppStorage("player.menuSurface") private var menuSurface: PlayerMenuSurface = .frosted
+    @AppStorage("player.menuSurface.v2") private var menuSurface: PlayerMenuSurface = .glass
     @State private var showExporter = false
     @State private var showImporter = false
     @State private var exportDocument: LibraryBackupDocument?
@@ -277,7 +277,9 @@ struct SettingsView: View {
                 Divider()
                 infoRow(title: "歌词匹配引擎", value: "酷我 / 网易云官方 + LRCLIB 兜底")
                 Divider()
-                infoRow(title: "版本", value: "3.0.0 (国内无损直连聚合版)")
+                let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.2.0"
+                let buildNumber = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "12"
+                infoRow(title: "版本", value: "\(appVersion) (\(buildNumber)) 国内无损直连聚合版")
             }
             .padding(14)
             .pureGlassCard(cornerRadius: 20)

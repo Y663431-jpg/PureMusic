@@ -154,9 +154,9 @@ struct TrackRowView: View {
     let onTap: () -> Void
     let onAddToPlaylist: (Track) -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var cacheManager: AudioCacheManager
-    @EnvironmentObject private var player: AudioPlayerManager
 
     init(
         track: Track,
@@ -173,16 +173,17 @@ struct TrackRowView: View {
     }
 
     var body: some View {
+        let rowShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         HStack(spacing: 12) {
             ZStack {
-                ArtworkView(url: track.coverURL, cornerRadius: 10)
+                ArtworkView(url: track.coverURL, cornerRadius: 10, decodePixelSize: 160)
                     .frame(width: 50, height: 50)
 
                 if isActive {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(Color.black.opacity(0.45))
                         .frame(width: 50, height: 50)
-                    Image(systemName: player.isPlaying ? "waveform" : "pause.fill")
+                    Image(systemName: "waveform")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(Color.accentColor)
                 }
@@ -192,7 +193,7 @@ struct TrackRowView: View {
                 Text(track.title)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(isActive ? Color.accentColor : Color.primary)
-                    .lineLimit(2)
+                    .lineLimit(1)
 
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if cacheManager.isCached(track) {
@@ -204,7 +205,7 @@ struct TrackRowView: View {
                     Text([track.artist, detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                        .lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -234,7 +235,7 @@ struct TrackRowView: View {
                 }
 
                 Button {
-                    player.appendToQueue(track)
+                    AudioPlayerManager.shared.appendToQueue(track)
                 } label: {
                     Label("加入播放队列", systemImage: "list.bullet.indent")
                 }
@@ -270,9 +271,15 @@ struct TrackRowView: View {
             .accessibilityLabel("更多歌曲操作")
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .pureGlassCard(cornerRadius: 16, interactive: false)
-        .contentShape(Rectangle())
+        .padding(.vertical, 9)
+        .background(
+            colorScheme == .dark ? Color.white.opacity(0.06) : Color(.secondarySystemGroupedBackground),
+            in: rowShape
+        )
+        .overlay {
+            rowShape.strokeBorder(AppTheme.subtleBorder(for: colorScheme), lineWidth: 0.5)
+        }
+        .contentShape(rowShape)
         .onTapGesture {
             onTap()
         }

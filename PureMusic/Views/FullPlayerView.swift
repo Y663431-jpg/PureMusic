@@ -325,20 +325,12 @@ struct FullPlayerView: View {
     }
 
     private var progressBarSection: some View {
-        let maxDuration = max(player.duration, player.currentTrack?.duration ?? 0, 1)
-        return PlaybackScrubber(
-            currentTime: player.currentTime,
-            duration: maxDuration,
+        FullPlayerProgressBar(
             trackID: player.currentTrack?.id,
-            onBeginDrag: {
-                player.beginManualSeek()
-            },
-            onCancelDrag: {
-                player.cancelManualSeek()
-            },
-            onCommitSeek: { targetTime in
-                player.seek(to: targetTime)
-            }
+            fallbackDuration: player.currentTrack?.duration ?? 0,
+            onBeginDrag: { player.beginManualSeek() },
+            onCancelDrag: { player.cancelManualSeek() },
+            onCommitSeek: { player.seek(to: $0) }
         )
     }
 
@@ -378,7 +370,7 @@ private struct PlayerOptionsMenu: View, Equatable {
         let modeIcon: String
     }
 
-    @AppStorage("player.menuSurface") private var surface: PlayerMenuSurface = .frosted
+    @AppStorage("player.menuSurface.v2") private var surface: PlayerMenuSurface = .glass
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let state: StateSnapshot
     let quality, download, cancel, playlist, timer, mode, dismiss: () -> Void
@@ -388,57 +380,138 @@ private struct PlayerOptionsMenu: View, Equatable {
     }
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
+        styledPanel
+            .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(.isModal)
+            .accessibilityAction(.escape) { dismiss() }
+    }
+
+    @ViewBuilder
+    private var styledPanel: some View {
+        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+        let content = ViewThatFits(in: .vertical) {
             rows.fixedSize(horizontal: false, vertical: true)
             ScrollView { rows }
         }
-        .frame(maxWidth: 244)
-        .background { panelBackground }
-        .overlay {
-            RoundedRectangle(cornerRadius: 24)
-                .strokeBorder(.white.opacity(0.18), lineWidth: 1)
-                .allowsHitTesting(false)
+        .frame(maxWidth: 248)
+
+        if reduceTransparency || surface == .solid {
+            content
+                .background(Color(white: 0.12), in: shape)
+                .overlay {
+                    shape.strokeBorder(.white.opacity(0.18), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+                .clipShape(shape)
+        } else if surface == .glass {
+            liquidGlassPanel(content, shape: shape)
+        } else {
+            content
+                .background {
+                    shape.fill(.regularMaterial)
+                        .overlay(shape.fill(Color.black.opacity(0.35)))
+                }
+                .overlay {
+                    shape.strokeBorder(.white.opacity(0.18), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+                .clipShape(shape)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 24))
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(.isModal)
-        .accessibilityAction(.escape) { dismiss() }
-        .transaction { $0.disablesAnimations = true }
     }
 
-    @ViewBuilder private var panelBackground: some View {
-        if reduceTransparency || surface == .solid {
-            Color(white: 0.12)
-        } else if surface == .glass {
-            if #available(iOS 26.0, *) {
-                Color.clear.glassEffect(.regular.tint(.black.opacity(0.34)), in: RoundedRectangle(cornerRadius: 24))
-            } else {
-                Color.black.opacity(0.46).background(.ultraThinMaterial)
+    @ViewBuilder
+    private func liquidGlassPanel<Content: View>(
+        _ content: Content,
+        shape: RoundedRectangle
+    ) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer {
+                content
+                    .glassEffect(
+                        .regular.tint(.black.opacity(0.14)).interactive(),
+                        in: shape
+                    )
             }
+            .shadow(color: .black.opacity(0.24), radius: 24, y: 12)
         } else {
-            Color.black.opacity(0.35).background(.regularMaterial)
+            fallbackLiquidGlassPanel(content, shape: shape)
         }
+        #else
+        fallbackLiquidGlassPanel(content, shape: shape)
+        #endif
+    }
+
+    private func fallbackLiquidGlassPanel<Content: View>(
+        _ content: Content,
+        shape: RoundedRectangle
+    ) -> some View {
+        content
+            .background {
+                ZStack {
+                    shape.fill(.ultraThinMaterial)
+                    shape.fill(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(0.16),
+                                Color.black.opacity(0.18),
+                                Color.black.opacity(0.28)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                }
+            }
+            .overlay {
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(0.45),
+                            Color.white.opacity(0.12),
+                            Color.white.opacity(0.26)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.9
+                )
+                .allowsHitTesting(false)
+            }
+            .clipShape(shape)
+            .shadow(color: .black.opacity(0.28), radius: 22, y: 12)
     }
 
     private var rows: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 2) {
             HStack {
-                Text("更多").font(.headline)
+                Text("更多")
+                    .font(.headline.weight(.semibold))
+                    .shadow(color: .black.opacity(0.2), radius: 1, y: 0.5)
                 Spacer()
                 Button(action: dismiss) {
-                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .frame(width: 28, height: 28)
+                        .background(.white.opacity(0.14), in: Circle())
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
-                }.accessibilityLabel("关闭菜单")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭菜单")
             }
-            .padding(.leading, 16)
+            .padding(.leading, 18)
             .padding(.trailing, 6)
-            Divider().overlay(Color.white.opacity(0.18))
+            Divider()
+                .overlay(Color.white.opacity(0.16))
+                .padding(.horizontal, 12)
+                .padding(.bottom, 4)
             row(state.mode, state.modeIcon, mode)
             row(state.timer, "moon.zzz", timer)
             row("添加到歌单", "text.badge.plus", playlist)
             if state.cached {
-                row("已缓存", "checkmark.circle", {}).disabled(true).opacity(0.7)
+                row("已缓存", "checkmark.circle", {}).disabled(true).opacity(0.65)
             } else if let percent = state.percent {
                 row("取消缓存 · \(percent)%", "arrow.down.circle", cancel)
             } else {
@@ -447,23 +520,43 @@ private struct PlayerOptionsMenu: View, Equatable {
             row(state.quality, "waveform", quality)
         }
         .padding(.vertical, 8)
-        .buttonStyle(.plain)
+        .buttonStyle(MenuRowPressStyle())
         .foregroundStyle(.white)
     }
 
     private func row(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                Image(systemName: icon).frame(width: 26)
-                Text(title).multilineTextAlignment(.leading)
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 24)
+                Text(title)
+                    .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
             }
             .font(.callout.weight(.medium))
-            .padding(.horizontal, 12)
+            .shadow(color: .black.opacity(0.2), radius: 1, y: 0.5)
+            .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
+        .padding(.horizontal, 6)
+    }
+}
+
+private struct MenuRowPressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(.white.opacity(configuration.isPressed ? 0.16 : 0))
+            )
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }
 
@@ -875,11 +968,33 @@ private final class VocalCanvas: UIView {
     }
 }
 
+private struct FullPlayerProgressBar: View {
+    @ObservedObject private var clock = PlaybackClock.shared
+    let trackID: String?
+    let fallbackDuration: TimeInterval
+    let onBeginDrag: () -> Void
+    let onCancelDrag: () -> Void
+    let onCommitSeek: (TimeInterval) -> Void
+
+    var body: some View {
+        let maxDuration = max(clock.duration, fallbackDuration, 1)
+        PlaybackScrubber(
+            currentTime: clock.currentTime,
+            duration: maxDuration,
+            trackID: trackID,
+            onBeginDrag: onBeginDrag,
+            onCancelDrag: onCancelDrag,
+            onCommitSeek: onCommitSeek
+        )
+    }
+}
+
 private struct SyncedLyrics: View {
     @EnvironmentObject private var player: AudioPlayerManager
+    @ObservedObject private var clock = PlaybackClock.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var displayedIndex: Int?
-    private var activeIndex: Int { displayedIndex ?? player.currentLyricIndex }
+    private var activeIndex: Int { displayedIndex ?? clock.currentLyricIndex }
     @State private var browsing = false
     @State private var resumeTask: Task<Void, Never>?
 
@@ -973,7 +1088,7 @@ private struct SyncedLyrics: View {
             SingingLine(line: line, active: distance == 0,
                         size: min(34, max(23, width * 0.09)),
                         end: index + 1 < player.lyrics.count ? player.lyrics[index + 1].time :
-                            (player.duration > line.time ? player.duration : line.time + 5))
+                            (clock.duration > line.time ? clock.duration : line.time + 5))
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 13)

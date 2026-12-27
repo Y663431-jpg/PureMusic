@@ -8,20 +8,20 @@ on:
   workflow_dispatch:
     inputs:
       alternate_runner:
-        description: Use macOS 15 when the default runner pool is busy
+        description: Use macos-15-intel when macos-26-intel is busy
         type: boolean
         default: false
 
 jobs:
   build-ipa:
     name: Build PureMusic Unsigned IPA
-    runs-on: macos-15
+    runs-on: ${{ inputs.alternate_runner && 'macos-15-intel' || 'macos-26-intel' }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select Xcode 26.3 for iOS 26 Liquid Glass SDK
+      - name: Select Xcode 26 for iOS 26 Liquid Glass SDK
         run: |
           if [ -d "/Applications/Xcode_26.3.app/Contents/Developer" ]; then
             echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
@@ -29,6 +29,8 @@ jobs:
             XCODE_26=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
             if [ -n "$XCODE_26" ]; then
               echo "DEVELOPER_DIR=${XCODE_26}/Contents/Developer" >> "$GITHUB_ENV"
+            elif xcodebuild -version 2>/dev/null | grep -q "Xcode 26\."; then
+              echo "Using default Xcode 26"
             else
               echo "Error: Xcode 26.x not found on runner! Refusing to fall back to Xcode 16."
               ls -la /Applications/Xcode*.app || true

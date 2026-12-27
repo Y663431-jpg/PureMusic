@@ -5,6 +5,18 @@ import UIKit
 import Combine
 import Network
 
+/// 高频播放进度与当前歌词行独立状态对象，避免每 0.25s 触发整个主页 / 歌单 / 列表重绘导致滑动卡顿。
+@MainActor
+final class PlaybackClock: ObservableObject {
+    static let shared = PlaybackClock()
+
+    @Published var currentTime: TimeInterval = 0
+    @Published var duration: TimeInterval = 0
+    @Published var currentLyricIndex: Int = 0
+
+    private init() {}
+}
+
 @MainActor
 final class AudioPlayerManager: ObservableObject {
     static let shared = AudioPlayerManager()
@@ -25,8 +37,14 @@ final class AudioPlayerManager: ObservableObject {
     @Published private(set) var availableCandidates: [AudioStreamCandidate] = []
     @Published private(set) var activeCandidateID: String?
 
-    @Published var currentTime: TimeInterval = 0
-    @Published private(set) var duration: TimeInterval = 0
+    var currentTime: TimeInterval {
+        get { PlaybackClock.shared.currentTime }
+        set { PlaybackClock.shared.currentTime = newValue }
+    }
+    var duration: TimeInterval {
+        get { PlaybackClock.shared.duration }
+        set { PlaybackClock.shared.duration = newValue }
+    }
     @Published var playbackMode: PlaybackMode = .listLoop
 
     private(set) var vocalCues: [UUID: [VocalCue]] = [:]
@@ -50,7 +68,10 @@ final class AudioPlayerManager: ObservableObject {
     @Published private(set) var lyrics: [LyricLine] = []
     @Published private(set) var plainLyrics: String?
     @Published private(set) var lyricsSourceLabel: String?
-    @Published private(set) var currentLyricIndex: Int = 0
+    var currentLyricIndex: Int {
+        get { PlaybackClock.shared.currentLyricIndex }
+        set { PlaybackClock.shared.currentLyricIndex = newValue }
+    }
     @Published private(set) var isFetchingLyrics: Bool = false
 
     @Published var sleepTimerOption: SleepTimerOption = .off
@@ -358,6 +379,7 @@ final class AudioPlayerManager: ObservableObject {
     private func reconnect() {
         guard let track = currentTrack, onlinePlayback, !playbackPaused else { return }
         let target = pendingSeekTime ?? recoveryPosition ?? currentTime
+        let shouldResetProxy = streamFailed || routeChanged
         recoveryPosition = target
         routeChanged = false
         streamFailed = false
@@ -372,6 +394,9 @@ final class AudioPlayerManager: ObservableObject {
         player.pause()
         player.replaceCurrentItem(with: nil)
         LocalAudioProxyServer.shared.cancelAllActiveConnections()
+        if shouldResetProxy {
+            LocalAudioProxyServer.shared.invalidateListener()
+        }
         isLoading = true
         isPlaying = false
         errorMessage = nil
@@ -1220,21 +1245,25 @@ final class AudioPlayerManager: ObservableObject {
 
     /// 经由本地 NWListener HTTP 代理转发音频流：
     /// 自动规范 Content-Type（audio/flac、audio/mpeg、audio/mp4）、文件后缀与 Range 透传，并兼容 301/302 重定向与 Referer/UA 注入。
-    private func makePlayerItem(for candidate: AudioStreamCandidate) async -> AVPlayerItem {
-        if let localProxyURL = await LocalAudioProxyServer.shared.registerStream(
+    private func makePlayerItem(
+        for candidate: AudioStreamCandidate,
+        useDirectConnection: Bool = false
+    ) async -> (item: AVPlayerItem, usedLocalProxy: Bool) {
+        if !useDirectConnection,
+           let localProxyURL = await LocalAudioProxyServer.shared.registerStream(
             remoteURL: candidate.url,
             headers: candidate.headers,
             fileExtension: candidate.fileExtension,
             contentType: candidate.contentType
-        ) {
-            return AVPlayerItem(url: localProxyURL)
+           ) {
+            return (AVPlayerItem(url: localProxyURL), true)
         }
 
         let options: [String: Any] = candidate.headers.isEmpty
             ? [:]
             : ["AVURLAssetHTTPHeaderFieldsKey": candidate.headers]
         let asset = AVURLAsset(url: candidate.url, options: options)
-        return AVPlayerItem(asset: asset)
+        return (AVPlayerItem(asset: asset), false)
     }
 
     private func attachLocalItem(_ item: AVPlayerItem) {
@@ -1250,7 +1279,9 @@ final class AudioPlayerManager: ObservableObject {
     private func playCandidates(
         _ candidates: [AudioStreamCandidate],
         seekToAfterReady: TimeInterval?,
-        autoPlay: Bool
+        autoPlay: Bool,
+        allowProxyRetry: Bool = true,
+        forceDirectFirst: Bool = false
     ) async {
         guard !Task.isCancelled else { return }
         guard let current = candidates.first else {
@@ -1280,14 +1311,18 @@ final class AudioPlayerManager: ObservableObject {
 
         // 优先命中临时本地缓存（二次播放或单曲循环零延迟，原生支持本地毫秒 seek）
         let item: AVPlayerItem
+        let usedLocalProxy: Bool
         if let cachedTempURL = StreamTempCacheManager.shared.cachedFileURL(for: current) {
             currentTempLocalURL = cachedTempURL
             isPlayingFromTempLocalFile = true
             item = AVPlayerItem(url: cachedTempURL)
+            usedLocalProxy = false
         } else {
-            item = await makePlayerItem(for: current)
+            let built = await makePlayerItem(for: current, useDirectConnection: forceDirectFirst)
             guard !Task.isCancelled else { return }
             guard generation == token else { return }
+            item = built.item
+            usedLocalProxy = built.usedLocalProxy
             // 起播同时后台全速下载到本地临时文件，解决在线 FLAC seek 硬伤
             startTempPrefetch(for: current, generationToken: token)
         }
@@ -1295,7 +1330,10 @@ final class AudioPlayerManager: ObservableObject {
         guard generation == token else { return }
         bindItemLifecycle(
             item: item,
+            activeCandidate: current,
             remainingCandidates: remaining,
+            usedLocalProxy: usedLocalProxy,
+            allowProxyRetry: allowProxyRetry,
             seekToAfterReady: seekToAfterReady,
             autoResumeAfterReadySeek: autoPlay && !playbackPaused,
             readySeekRequestID: nil
@@ -1317,11 +1355,15 @@ final class AudioPlayerManager: ObservableObject {
 
     private func bindItemLifecycle(
         item: AVPlayerItem,
+        activeCandidate: AudioStreamCandidate? = nil,
         remainingCandidates: [AudioStreamCandidate],
+        usedLocalProxy: Bool = false,
+        allowProxyRetry: Bool = false,
         seekToAfterReady: TimeInterval?,
         autoResumeAfterReadySeek: Bool = true,
         readySeekRequestID: UInt64? = nil
     ) {
+        let boundGeneration = generation
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] observedItem, _ in
             Task { @MainActor [weak self] in
                 guard let self, self.player.currentItem === observedItem else { return }
@@ -1371,20 +1413,16 @@ final class AudioPlayerManager: ObservableObject {
                         self.isSeekInFlight = false
                         self.isSeekingManually = false
                     }
-                    let detailedReason = Self.formatDetailedError(error: observedItem.error, item: observedItem)
-                    if !remainingCandidates.isEmpty {
-                        await self.playCandidates(
-                            remainingCandidates,
-                            seekToAfterReady: seekToAfterReady,
-                            autoPlay: true
-                        )
-                    } else {
-                        self.isLoading = false
-                        self.isPlaying = false
-                        self.streamFailed = true
-                        self.errorMessage = detailedReason
-                        HapticManager.shared.notification(.error)
-                    }
+                    await self.handleItemPlaybackFailure(
+                        error: observedItem.error,
+                        item: observedItem,
+                        activeCandidate: activeCandidate,
+                        remainingCandidates: remainingCandidates,
+                        usedLocalProxy: usedLocalProxy,
+                        allowProxyRetry: allowProxyRetry,
+                        seekToAfterReady: seekToAfterReady,
+                        expectedGeneration: boundGeneration
+                    )
                 default:
                     break
                 }
@@ -1416,22 +1454,101 @@ final class AudioPlayerManager: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, self.player.currentItem === item else { return }
                 let err = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
-                let detailedReason = Self.formatDetailedError(error: err, item: item)
-                if !remainingCandidates.isEmpty {
-                    await self.playCandidates(
-                        remainingCandidates,
-                        seekToAfterReady: self.currentTime,
-                        autoPlay: true
-                    )
-                } else {
-                    self.isLoading = false
-                    self.isPlaying = false
-                    self.streamFailed = true
-                    self.errorMessage = detailedReason
-                    HapticManager.shared.notification(.error)
-                }
+                await self.handleItemPlaybackFailure(
+                    error: err,
+                    item: item,
+                    activeCandidate: activeCandidate,
+                    remainingCandidates: remainingCandidates,
+                    usedLocalProxy: usedLocalProxy,
+                    allowProxyRetry: allowProxyRetry,
+                    seekToAfterReady: self.currentTime > 0 ? self.currentTime : seekToAfterReady,
+                    expectedGeneration: boundGeneration
+                )
             }
         }
+    }
+
+    private func handleItemPlaybackFailure(
+        error: Error?,
+        item: AVPlayerItem,
+        activeCandidate: AudioStreamCandidate?,
+        remainingCandidates: [AudioStreamCandidate],
+        usedLocalProxy: Bool,
+        allowProxyRetry: Bool,
+        seekToAfterReady: TimeInterval?,
+        expectedGeneration: UUID
+    ) async {
+        guard generation == expectedGeneration else { return }
+
+        // 本地回环代理（127.0.0.1）触发 -1004/-1005/-1001 时，优先原地重启代理或切直连兜底，不白白降级音质
+        if usedLocalProxy,
+           let candidate = activeCandidate,
+           Self.isLocalProxyConnectionError(error: error, item: item) {
+            if allowProxyRetry {
+                _ = await LocalAudioProxyServer.shared.restart()
+                guard generation == expectedGeneration else { return }
+                await playCandidates(
+                    [candidate] + remainingCandidates,
+                    seekToAfterReady: seekToAfterReady,
+                    autoPlay: !playbackPaused,
+                    allowProxyRetry: false,
+                    forceDirectFirst: false
+                )
+                return
+            } else {
+                LocalAudioProxyServer.shared.invalidateListener()
+                await playCandidates(
+                    [candidate] + remainingCandidates,
+                    seekToAfterReady: seekToAfterReady,
+                    autoPlay: !playbackPaused,
+                    allowProxyRetry: false,
+                    forceDirectFirst: true
+                )
+                return
+            }
+        }
+
+        let detailedReason = Self.formatDetailedError(error: error, item: item)
+        if !remainingCandidates.isEmpty {
+            await playCandidates(
+                remainingCandidates,
+                seekToAfterReady: seekToAfterReady,
+                autoPlay: !playbackPaused
+            )
+        } else {
+            isLoading = false
+            isPlaying = false
+            streamFailed = true
+            errorMessage = detailedReason
+            HapticManager.shared.notification(.error)
+        }
+    }
+
+    private static func isLocalProxyConnectionError(error: Error?, item: AVPlayerItem?) -> Bool {
+        guard let urlAsset = item?.asset as? AVURLAsset,
+              let host = urlAsset.url.host?.lowercased(),
+              host == "127.0.0.1" || host == "localhost"
+        else { return false }
+
+        guard let nsError = error as NSError? else { return true }
+        var current: NSError? = nsError
+        var depth = 0
+        while let err = current, depth < 5 {
+            if err.domain == NSURLErrorDomain,
+               err.code == NSURLErrorCannotConnectToHost
+                || err.code == NSURLErrorNetworkConnectionLost
+                || err.code == NSURLErrorTimedOut {
+                return true
+            }
+            if err.domain == "kCFErrorDomainCFNetwork",
+               err.code == NSURLErrorCannotConnectToHost
+                || err.code == NSURLErrorNetworkConnectionLost {
+                return true
+            }
+            current = err.userInfo[NSUnderlyingErrorKey] as? NSError
+            depth += 1
+        }
+        return false
     }
 
     private func clearItemObservers() {
@@ -1487,6 +1604,8 @@ final class AudioPlayerManager: ObservableObject {
                 parts.append("AVError \(code) 音频格式/容器不受支持")
             } else if domain == NSURLErrorDomain && code == -1001 {
                 parts.append("网络超时（NSURLError -1001）")
+            } else if domain == NSURLErrorDomain && code == -1004 {
+                parts.append("无法连接服务器（NSURLError -1004）")
             } else if domain == NSURLErrorDomain && code == -1009 {
                 parts.append("无网络连接（NSURLError -1009）")
             } else {

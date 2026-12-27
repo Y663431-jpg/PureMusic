@@ -1,5 +1,8 @@
 import Foundation
 import Network
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// 本地轻量 HTTP 转发代理（127.0.0.1 随机端口）。
 /// 专为 AVPlayer + AirPlay 2（HomePod）高码率无损 FLAC / 320K MP3 流式播放与拖拽优化：
@@ -8,7 +11,8 @@ import Network
 /// - 完整规范返回 Accept-Ranges: bytes、Content-Type、Content-Length 与 HTTP 206 Content-Range；
 /// - 兼容忽略 Range 返回 200 的上游 CDN（代理层透明切片为标准 206）；
 /// - 客户端拖拽中断旧连接（Broken pipe / ECONNRESET / EOF）时毫秒级静默取消旧上游任务，绝不阻塞新请求；
-/// - 内置背压流控（suspend / resume 上游 task），避免高速 FLAC 流堆积内存。
+/// - 内置背压流控（suspend / resume 上游 task），避免高速 FLAC 流堆积内存；
+/// - 监听 iOS 前后台与 .waiting 状态并做回环端口探活，防止切后台或 Wi-Fi/4G 切网后返回失效端口导致 -1004。
 final class LocalAudioProxyServer: @unchecked Sendable {
     static let shared = LocalAudioProxyServer()
 
@@ -25,6 +29,10 @@ final class LocalAudioProxyServer: @unchecked Sendable {
     private let lock = NSLock()
     private var listener: NWListener?
     private var listeningPort: UInt16?
+    private var isListenerReady = false
+    private var isStartingListener = false
+    private var listenerGeneration: UInt64 = 0
+    private var startupContinuations: [CheckedContinuation<UInt16?, Never>] = []
     private var routes: [String: StreamTarget] = [:]
     private var routeOrder: [String] = []
     private var knownTotalLengths: [String: Int64] = [:]
@@ -55,16 +63,31 @@ final class LocalAudioProxyServer: @unchecked Sendable {
             delegate: dispatcher,
             delegateQueue: delegateQueue
         )
+
+        #if canImport(UIKit)
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            Task { await self?.verifyOrRestartIfNeeded() }
+        }
+        #endif
     }
 
-    /// 启动本地代理（幂等）并注册一个远程音频流，返回可供 AVPlayer 直接播放的 http://127.0.0.1:<port>/stream/<token>.<ext> 地址。
+    /// 启动本地代理（幂等 + 自动探活失效端口）并注册一个远程音频流，返回可供 AVPlayer 直接播放的 http://127.0.0.1:<port>/stream/<token>.<ext> 地址。
     func registerStream(
         remoteURL: URL,
         headers: [String: String],
         fileExtension: String = "m4a",
         contentType: String = "audio/mp4"
     ) async -> URL? {
-        guard let port = await ensureStarted() else { return nil }
+        var port = await ensureStarted()
+        if port == nil {
+            try? await Task.sleep(for: .milliseconds(150))
+            port = await ensureStarted()
+        }
+        guard let port else { return nil }
 
         let token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let target = StreamTarget(
@@ -96,6 +119,42 @@ final class LocalAudioProxyServer: @unchecked Sendable {
         }
     }
 
+    /// 主动销毁当前 NWListener（例如遇到 -1004 或系统回收监听端口后强制重建）。
+    func invalidateListener() {
+        lock.lock()
+        let oldListener = tearDownListenerLocked()
+        let pending = startupContinuations
+        startupContinuations.removeAll()
+        lock.unlock()
+
+        oldListener?.stateUpdateHandler = nil
+        oldListener?.newConnectionHandler = nil
+        oldListener?.cancel()
+        for continuation in pending {
+            continuation.resume(returning: nil)
+        }
+    }
+
+    /// 强制重启本地代理监听并返回新端口。
+    @discardableResult
+    func restart() async -> UInt16? {
+        cancelAllActiveConnections()
+        invalidateListener()
+        return await ensureStarted()
+    }
+
+    private func verifyOrRestartIfNeeded() async {
+        lock.lock()
+        let port = isListenerReady ? listeningPort : nil
+        lock.unlock()
+        guard let port else { return }
+        let alive = await probeLoopbackPort(port)
+        if !alive {
+            invalidateListener()
+            _ = await ensureStarted()
+        }
+    }
+
     private func lookupRoute(for token: String) -> StreamTarget? {
         lock.lock()
         defer { lock.unlock() }
@@ -115,15 +174,34 @@ final class LocalAudioProxyServer: @unchecked Sendable {
         lock.unlock()
     }
 
+    private func tearDownListenerLocked() -> NWListener? {
+        listenerGeneration &+= 1
+        let oldListener = listener
+        listener = nil
+        listeningPort = nil
+        isListenerReady = false
+        isStartingListener = false
+        return oldListener
+    }
+
     private func ensureStarted() async -> UInt16? {
         lock.lock()
-        if let port = listeningPort, listener != nil {
-            lock.unlock()
-            return port
-        }
+        let existingPort = (isListenerReady && listener != nil) ? listeningPort : nil
         lock.unlock()
 
-        return await withCheckedContinuation { continuation in
+        if let existingPort {
+            if await probeLoopbackPort(existingPort) {
+                return existingPort
+            }
+            // iOS 挂起或切网可能导致底层回环监听 socket 已失效但尚未触发 failed，立刻销毁并重建。
+            invalidateListener()
+        }
+
+        return await startListenerSingleFlight()
+    }
+
+    private func startListenerSingleFlight() async -> UInt16? {
+        await withCheckedContinuation { continuation in
             listenerQueue.async { [weak self] in
                 guard let self else {
                     continuation.resume(returning: nil)
@@ -131,11 +209,19 @@ final class LocalAudioProxyServer: @unchecked Sendable {
                 }
 
                 self.lock.lock()
-                if let port = self.listeningPort, self.listener != nil {
+                if self.isListenerReady, let port = self.listeningPort, self.listener != nil {
                     self.lock.unlock()
                     continuation.resume(returning: port)
                     return
                 }
+                self.startupContinuations.append(continuation)
+                if self.isStartingListener {
+                    self.lock.unlock()
+                    return
+                }
+                self.isStartingListener = true
+                self.listenerGeneration &+= 1
+                let gen = self.listenerGeneration
                 self.lock.unlock()
 
                 let parameters = NWParameters.tcp
@@ -147,33 +233,55 @@ final class LocalAudioProxyServer: @unchecked Sendable {
 
                 do {
                     let newListener = try NWListener(using: parameters)
-                    var resumed = false
+
+                    self.lock.lock()
+                    guard self.listenerGeneration == gen else {
+                        self.lock.unlock()
+                        newListener.cancel()
+                        return
+                    }
+                    self.listener = newListener
+                    self.lock.unlock()
 
                     newListener.stateUpdateHandler = { [weak self] state in
                         guard let self else { return }
                         switch state {
                         case .ready:
-                            if let port = newListener.port?.rawValue {
-                                self.lock.lock()
-                                self.listener = newListener
-                                self.listeningPort = port
-                                self.lock.unlock()
-                                if !resumed {
-                                    resumed = true
-                                    continuation.resume(returning: port)
-                                }
-                            }
-                        case .failed, .cancelled:
+                            guard let port = newListener.port?.rawValue else { return }
                             self.lock.lock()
-                            if self.listener === newListener {
-                                self.listener = nil
-                                self.listeningPort = nil
+                            guard self.listenerGeneration == gen else {
+                                self.lock.unlock()
+                                return
                             }
+                            self.listeningPort = port
+                            self.isListenerReady = true
+                            self.isStartingListener = false
+                            let pending = self.startupContinuations
+                            self.startupContinuations.removeAll()
                             self.lock.unlock()
-                            if !resumed {
-                                resumed = true
-                                continuation.resume(returning: nil)
+                            for c in pending {
+                                c.resume(returning: port)
                             }
+
+                        case .waiting, .failed, .cancelled:
+                            // iOS 后台挂起或 Wi-Fi/4G 切换时 NWListener 常进入 .waiting，必须视作失效并清理，避免缓存死端口。
+                            self.lock.lock()
+                            guard self.listenerGeneration == gen else {
+                                self.lock.unlock()
+                                return
+                            }
+                            let staleListener = self.tearDownListenerLocked()
+                            let pending = self.startupContinuations
+                            self.startupContinuations.removeAll()
+                            self.lock.unlock()
+
+                            staleListener?.stateUpdateHandler = nil
+                            staleListener?.newConnectionHandler = nil
+                            staleListener?.cancel()
+                            for c in pending {
+                                c.resume(returning: nil)
+                            }
+
                         default:
                             break
                         }
@@ -184,9 +292,86 @@ final class LocalAudioProxyServer: @unchecked Sendable {
                     }
 
                     newListener.start(queue: self.listenerQueue)
+
+                    // 启动超时保护：防止极端情况下 NWListener 长时间停留在 setup 导致调用方永久挂起
+                    self.listenerQueue.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                        guard let self else { return }
+                        self.lock.lock()
+                        guard self.listenerGeneration == gen, self.isStartingListener else {
+                            self.lock.unlock()
+                            return
+                        }
+                        let timedOutListener = self.tearDownListenerLocked()
+                        let pending = self.startupContinuations
+                        self.startupContinuations.removeAll()
+                        self.lock.unlock()
+
+                        timedOutListener?.stateUpdateHandler = nil
+                        timedOutListener?.newConnectionHandler = nil
+                        timedOutListener?.cancel()
+                        for c in pending {
+                            c.resume(returning: nil)
+                        }
+                    }
                 } catch {
-                    continuation.resume(returning: nil)
+                    self.lock.lock()
+                    let pending: [CheckedContinuation<UInt16?, Never>]
+                    if self.listenerGeneration == gen {
+                        _ = self.tearDownListenerLocked()
+                        pending = self.startupContinuations
+                        self.startupContinuations.removeAll()
+                    } else {
+                        pending = []
+                    }
+                    self.lock.unlock()
+                    for c in pending {
+                        c.resume(returning: nil)
+                    }
                 }
+            }
+        }
+    }
+
+    /// 毫秒级回环端口探活：验证 127.0.0.1:<port> 当前确实在正常接受 TCP 连接。
+    private func probeLoopbackPort(_ port: UInt16) async -> Bool {
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else { return false }
+        return await withCheckedContinuation { continuation in
+            let connection = NWConnection(
+                host: .ipv4(.loopback),
+                port: nwPort,
+                using: .tcp
+            )
+            let probeLock = NSLock()
+            var completed = false
+
+            let finish: (Bool) -> Void = { isAlive in
+                probeLock.lock()
+                guard !completed else {
+                    probeLock.unlock()
+                    return
+                }
+                completed = true
+                probeLock.unlock()
+
+                connection.stateUpdateHandler = nil
+                connection.cancel()
+                continuation.resume(returning: isAlive)
+            }
+
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    finish(true)
+                case .waiting, .failed, .cancelled:
+                    finish(false)
+                default:
+                    break
+                }
+            }
+
+            connection.start(queue: self.listenerQueue)
+            self.listenerQueue.asyncAfter(deadline: .now() + 0.35) {
+                finish(false)
             }
         }
     }
