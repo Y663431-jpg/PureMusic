@@ -19,7 +19,10 @@ enum PlayerMenuSurface: String, CaseIterable {
 }
 
 struct FullPlayerView: View {
-    @Environment(\.dismiss) private var dismiss
+    let namespace: Namespace.ID
+    @Binding var dismissDragProgress: CGFloat
+    let onDismiss: () -> Void
+
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var cacheManager: AudioCacheManager
@@ -31,74 +34,168 @@ struct FullPlayerView: View {
     @State private var showQualitySheet = false
     @State private var showSleepTimerDialog = false
 
+    @State private var contentVisible = false
+    @State private var dragOffset: CGFloat = 0
+    @State private var dragLockedAsVerticalDismiss: Bool? = nil
+    @State private var isScrubbingProgress = false
+
     private enum PlayerDisplayTab: String, CaseIterable, Identifiable {
         case artwork = "封面"
         case lyrics = "歌词"
         var id: String { rawValue }
     }
 
-    @GestureState private var pull: CGFloat = 0
     @Environment(\.scenePhase) private var scenePhase
-    @Namespace private var transition
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var showingLyrics: Bool { displayTab == .lyrics }
     private var art: URL? { player.currentTrack?.coverURL }
 
-    var body: some View {
-        GeometryReader { geo in
-            let compact = geo.size.height < 675
-            let wide = geo.size.width > geo.size.height
-            VStack(spacing: 0) {
-                Button { dismiss() } label: {
-                    Capsule().fill(.white.opacity(0.46)).frame(width: 38, height: 5)
-                        .frame(maxWidth: .infinity).frame(height: compact ? 28 : 40)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("收起播放器")
-                .simultaneousGesture(DragGesture().onEnded { if $0.translation.height > 28 { dismiss() } })
+    private func dismissPlayer() {
+        showOptions = false
+        dragLockedAsVerticalDismiss = nil
+        withAnimation(reduceMotion ? nil : PlayerTransitionSpec.spring) {
+            contentVisible = false
+            dragOffset = 0
+            dismissDragProgress = 0
+        }
+        onDismiss()
+    }
 
-                if let error = player.errorMessage {
-                    errorBanner(error).lineLimit(2)
-                }
-                if wide {
-                    HStack(spacing: 30) {
-                        stage
-                        VStack(spacing: 8) {
-                            metadata
-                            controls(compact: true)
-                        }.frame(width: geo.size.width * 0.43)
+    private var dismissDragGesture: some Gesture {
+        DragGesture(minimumDistance: 14, coordinateSpace: .global)
+            .onChanged { value in
+                guard !isScrubbingProgress, !showOptions else { return }
+                if dragLockedAsVerticalDismiss == nil {
+                    let dx = abs(value.translation.width)
+                    let dy = value.translation.height
+                    if dy > 10 && dy > dx * 1.25 {
+                        dragLockedAsVerticalDismiss = true
+                    } else if dx > 10 || dy < -10 {
+                        dragLockedAsVerticalDismiss = false
                     }
+                }
+                guard dragLockedAsVerticalDismiss == true else { return }
+                let clamped = max(0, value.translation.height)
+                dragOffset = clamped
+                dismissDragProgress = min(1, clamped / 320)
+            }
+            .onEnded { value in
+                let wasVertical = (dragLockedAsVerticalDismiss == true)
+                dragLockedAsVerticalDismiss = nil
+                guard wasVertical else { return }
+                let shouldDismiss = dragOffset > 120 || value.predictedEndTranslation.height > 260
+                if shouldDismiss {
+                    HapticManager.shared.impact(.light)
+                    dismissPlayer()
                 } else {
-                    VStack(spacing: compact ? 5 : 10) {
-                        if showingLyrics { metadata }
-                        stage
-                        if !showingLyrics { metadata }
-                        controls(compact: compact)
+                    withAnimation(reduceMotion ? nil : PlayerTransitionSpec.spring) {
+                        dragOffset = 0
+                        dismissDragProgress = 0
                     }
                 }
             }
-            .frame(maxWidth: 620)
-            .padding(.horizontal, min(36, geo.size.width * 0.078))
-            .padding(.bottom, compact ? 4 : 12)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .foregroundStyle(.white)
-            .buttonStyle(.plain)
-            .scaleEffect(reduceMotion ? 1 : 1 - pull / 1900, anchor: .top)
-            .offset(y: reduceMotion ? 0 : pull * 0.75)
-            .animation(reduceMotion || pull > 0 ? nil : .spring(duration: 0.36, bounce: 0.15), value: pull)
-            .background {
+    }
+
+    var body: some View {
+        let activeDrag = reduceMotion ? 0 : dragOffset
+        let dragFraction = min(1, max(0, activeDrag / 320))
+        let activeCornerRadius: CGFloat = dragFraction > 0.001 ? min(42, 16 + dragFraction * 26) : 0
+        let activeScale: CGFloat = 1 - dragFraction * 0.075
+
+        GeometryReader { geo in
+            let topInset = geo.safeAreaInsets.top
+            let bottomInset = geo.safeAreaInsets.bottom
+            let leadingInset = geo.safeAreaInsets.leading
+            let trailingInset = geo.safeAreaInsets.trailing
+            let fullWidth = geo.size.width + leadingInset + trailingInset
+            let fullHeight = geo.size.height + topInset + bottomInset
+            let compact = geo.size.height < 675
+            let wide = geo.size.width > geo.size.height
+
+            ZStack {
+                // 共享容器背景：由 MiniPlayerBar 无缝拉伸展开成全屏氛围背景
                 ZStack {
                     Color.black
                     if let art {
                         AlbumGlow(url: art, active: player.isPlaying && !showOptions && !reduceMotion && scenePhase == .active)
-                            .id(art).transition(.opacity)
+                            .id(art)
+                            .transition(.opacity)
                     }
-                    LinearGradient(colors: [.black.opacity(0.34), .black.opacity(0.46), .black.opacity(0.76)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    LinearGradient(
+                        colors: [.black.opacity(0.34), .black.opacity(0.46), .black.opacity(0.76)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
                 }
+                .clipped()
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.65), value: art)
-                .clipped().ignoresSafeArea()
+                .matchedGeometryEffect(
+                    id: PlayerTransitionSpec.containerID,
+                    in: namespace
+                )
+
+                VStack(spacing: 0) {
+                    Button { dismissPlayer() } label: {
+                        Capsule()
+                            .fill(.white.opacity(0.46))
+                            .frame(width: 38, height: 5)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: compact ? 28 : 40)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("收起播放器")
+                    .opacity(contentVisible ? 1 : 0)
+                    .animation(reduceMotion ? nil : PlayerTransitionSpec.spring, value: contentVisible)
+                    .gesture(dismissDragGesture)
+
+                    if let error = player.errorMessage {
+                        errorBanner(error)
+                            .lineLimit(2)
+                            .opacity(contentVisible ? 1 : 0)
+                            .animation(reduceMotion ? nil : PlayerTransitionSpec.spring, value: contentVisible)
+                    }
+
+                    if wide {
+                        HStack(spacing: 30) {
+                            stage
+                            VStack(spacing: 8) {
+                                metadata
+                                controls(compact: true)
+                            }
+                            .frame(width: geo.size.width * 0.43)
+                        }
+                    } else {
+                        VStack(spacing: compact ? 5 : 10) {
+                            if showingLyrics {
+                                metadata
+                                    .gesture(dismissDragGesture)
+                            }
+                            stage
+                            if !showingLyrics { metadata }
+                            controls(compact: compact)
+                        }
+                    }
+                }
+                .frame(maxWidth: 620)
+                .padding(.horizontal, min(36, geo.size.width * 0.078))
+                .padding(.top, topInset)
+                .padding(.bottom, bottomInset + (compact ? 4 : 12))
+                .padding(.leading, leadingInset)
+                .padding(.trailing, trailingInset)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .foregroundStyle(.white)
+                .buttonStyle(.plain)
             }
+            .frame(width: fullWidth, height: fullHeight)
+            .clipShape(RoundedRectangle(cornerRadius: activeCornerRadius, style: .continuous))
+            .shadow(color: .black.opacity(Double(dragFraction) * 0.45), radius: 24, y: 10)
+            .scaleEffect(activeScale, anchor: .center)
+            .offset(y: activeDrag)
+            .position(
+                x: (geo.size.width + trailingInset - leadingInset) / 2,
+                y: (geo.size.height + bottomInset - topInset) / 2
+            )
+            .gesture(showingLyrics ? nil : dismissDragGesture)
         }
         .accessibilityHidden(showOptions)
         .overlayPreferenceValue(OptionsAnchor.self) { anchor in
@@ -137,6 +234,15 @@ struct FullPlayerView: View {
                 }
             }
         }
+        .onAppear {
+            if reduceMotion {
+                contentVisible = true
+            } else {
+                withAnimation(PlayerTransitionSpec.spring) {
+                    contentVisible = true
+                }
+            }
+        }
         .onChange(of: player.currentTrack?.id) { _, _ in
             showOptions = false
             player.cancelManualSeek()
@@ -148,6 +254,7 @@ struct FullPlayerView: View {
         }
         .onDisappear {
             player.cancelManualSeek()
+            dismissDragProgress = 0
         }
         .sheet(isPresented: $showQueueSheet) {
             PlaybackQueueSheet()
@@ -181,49 +288,54 @@ struct FullPlayerView: View {
 
     private func toggleLyrics() {
         HapticManager.shared.selection()
-        withAnimation(reduceMotion ? nil : .spring(duration: 0.42, bounce: 0.08)) {
+        withAnimation(reduceMotion ? nil : PlayerTransitionSpec.spring) {
             displayTab = showingLyrics ? .artwork : .lyrics
         }
     }
 
-    private func cover(side: CGFloat) -> some View {
-        ZStack {
-            ArtworkView(url: art, cornerRadius: side < 80 ? 8 : 14)
+    private func cover(side: CGFloat, applyPlaybackScale: Bool = false) -> some View {
+        let isLarge = side >= 80
+        let corner: CGFloat = isLarge ? 16 : 8
+        let playbackScale: CGFloat = (applyPlaybackScale && !player.isPlaying && !reduceMotion) ? 0.86 : 1.0
+
+        return ZStack {
+            ArtworkView(url: art, cornerRadius: corner, decodePixelSize: isLarge ? 720 : 180)
                 .id(player.currentTrack?.id)
                 .transition(reduceMotion ? .opacity : .asymmetric(
                     insertion: .scale(scale: 0.92).combined(with: .opacity),
                     removal: .scale(scale: 1.04).combined(with: .opacity)))
         }
-            .animation(reduceMotion ? nil : .smooth(duration: 0.42), value: player.currentTrack?.id)
-            .frame(width: side, height: side)
-            .overlay(RoundedRectangle(cornerRadius: side < 80 ? 8 : 14).strokeBorder(.white.opacity(0.1)))
-            .shadow(color: .black.opacity(0.36), radius: side * (player.isPlaying ? 0.07 : 0.025),
-                    y: side * (player.isPlaying ? 0.045 : 0.015))
-            .matchedGeometryEffect(id: "cover", in: transition)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.42), value: player.currentTrack?.id)
+        .frame(width: side, height: side)
+        .overlay(RoundedRectangle(cornerRadius: corner, style: .continuous).strokeBorder(.white.opacity(0.12)))
+        .shadow(
+            color: .black.opacity(player.isPlaying ? 0.44 : 0.22),
+            radius: side * (player.isPlaying ? 0.08 : 0.028),
+            y: side * (player.isPlaying ? 0.05 : 0.015)
+        )
+        .scaleEffect(playbackScale)
+        .animation(reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.78), value: player.isPlaying)
+        .matchedGeometryEffect(
+            id: PlayerTransitionSpec.artworkID,
+            in: namespace,
+            properties: .frame
+        )
     }
 
     private var stage: some View {
         GeometryReader { proxy in
             let size = proxy.size
             if showingLyrics {
-                SyncedLyrics().id(player.currentTrack?.id)
+                SyncedLyrics()
+                    .id(player.currentTrack?.id)
+                    .opacity(contentVisible ? 1 : 0)
+                    .animation(reduceMotion ? nil : PlayerTransitionSpec.spring, value: contentVisible)
             } else {
                 Button(action: toggleLyrics) {
-                    cover(side: max(1, min(size.width, size.height - 12)))
-                        .scaleEffect(player.isPlaying || reduceMotion ? 1 : 0.84)
-                        .animation(reduceMotion ? nil : .spring(duration: 0.56, bounce: 0.16), value: player.isPlaying)
+                    cover(side: max(1, min(size.width, size.height - 12)), applyPlaybackScale: true)
                 }
                 .accessibilityLabel("显示歌词")
                 .frame(width: size.width, height: size.height)
-                .simultaneousGesture(DragGesture(minimumDistance: 16)
-                    .updating($pull) { gesture, offset, _ in
-                        offset = min(150, max(0, gesture.translation.height))
-                    }
-                    .onEnded { gesture in
-                        if gesture.translation.height > 92 || gesture.predictedEndTranslation.height > 220 {
-                            dismiss()
-                        }
-                    })
             }
         }
     }
@@ -232,7 +344,10 @@ struct FullPlayerView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 10) {
                 if showingLyrics {
-                    Button(action: toggleLyrics) { cover(side: 52) }.accessibilityLabel("显示封面")
+                    Button(action: toggleLyrics) {
+                        cover(side: 52, applyPlaybackScale: false)
+                    }
+                    .accessibilityLabel("显示封面")
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(player.currentTrack?.title ?? "未在播放")
@@ -242,24 +357,36 @@ struct FullPlayerView: View {
                 }
                 .lineLimit(1).minimumScaleFactor(0.84)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .opacity(contentVisible ? 1 : 0)
+                .offset(y: (contentVisible || reduceMotion) ? 0 : 12)
+                .animation(reduceMotion ? nil : PlayerTransitionSpec.spring, value: contentVisible)
+
                 if let track = player.currentTrack {
-                    Button { library.toggleFavorite(track) } label: {
-                        Image(systemName: library.isFavorite(track) ? "star.fill" : "star")
-                            .contentTransition(.symbolEffect(.replace))
-                            .frame(width: 36, height: 40)
-                    }.accessibilityLabel(library.isFavorite(track) ? "取消收藏" : "收藏")
-                    Button { showOptions = true } label: {
-                        Image(systemName: "ellipsis").font(.headline.bold())
-                            .frame(width: 32, height: 32).pureGlassCircle()
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
-                    }.accessibilityLabel("更多")
-                    .anchorPreference(key: OptionsAnchor.self, value: .bounds) { $0 }
+                    HStack(spacing: 2) {
+                        Button { library.toggleFavorite(track) } label: {
+                            Image(systemName: library.isFavorite(track) ? "star.fill" : "star")
+                                .contentTransition(.symbolEffect(.replace))
+                                .frame(width: 36, height: 40)
+                        }.accessibilityLabel(library.isFavorite(track) ? "取消收藏" : "收藏")
+                        Button { showOptions = true } label: {
+                            Image(systemName: "ellipsis").font(.headline.bold())
+                                .frame(width: 32, height: 32).pureGlassCircle()
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }.accessibilityLabel("更多")
+                        .anchorPreference(key: OptionsAnchor.self, value: .bounds) { $0 }
+                    }
+                    .opacity(contentVisible ? 1 : 0)
+                    .animation(reduceMotion ? nil : PlayerTransitionSpec.spring, value: contentVisible)
                 }
             }
             PlaybackQuality {
                 HapticManager.shared.selection()
                 showQualitySheet = true
             }
+            .opacity(contentVisible ? 1 : 0)
+            .offset(y: (contentVisible || reduceMotion) ? 0 : 14)
+            .animation(reduceMotion ? nil : PlayerTransitionSpec.spring, value: contentVisible)
+
             if player.roaming {
                 HStack {
                     Label(player.radioReason, systemImage: "waveform").lineLimit(1)
@@ -267,7 +394,12 @@ struct FullPlayerView: View {
                     Button(action: player.dislike) {
                         Label("不喜欢", systemImage: "hand.thumbsdown").frame(height: 32)
                     }
-                }.font(.footnote).foregroundStyle(.white.opacity(0.8))
+                }
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.8))
+                .opacity(contentVisible ? 1 : 0)
+                .offset(y: (contentVisible || reduceMotion) ? 0 : 14)
+                .animation(reduceMotion ? nil : PlayerTransitionSpec.spring, value: contentVisible)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -315,7 +447,11 @@ struct FullPlayerView: View {
             }
             .padding(.horizontal, 22).font(.system(size: 21, weight: .medium))
             .foregroundStyle(.white.opacity(0.85))
-        }.fixedSize(horizontal: false, vertical: true)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .opacity(contentVisible ? 1 : 0)
+        .offset(y: (contentVisible || reduceMotion) ? 0 : 18)
+        .animation(reduceMotion ? nil : PlayerTransitionSpec.spring, value: contentVisible)
     }
 
     private func transport(_ symbol: String, _ title: String, action: @escaping () -> Void) -> some View {
@@ -328,9 +464,18 @@ struct FullPlayerView: View {
         FullPlayerProgressBar(
             trackID: player.currentTrack?.id,
             fallbackDuration: player.currentTrack?.duration ?? 0,
-            onBeginDrag: { player.beginManualSeek() },
-            onCancelDrag: { player.cancelManualSeek() },
-            onCommitSeek: { player.seek(to: $0) }
+            onBeginDrag: {
+                isScrubbingProgress = true
+                player.beginManualSeek()
+            },
+            onCancelDrag: {
+                isScrubbingProgress = false
+                player.cancelManualSeek()
+            },
+            onCommitSeek: {
+                isScrubbingProgress = false
+                player.seek(to: $0)
+            }
         )
     }
 

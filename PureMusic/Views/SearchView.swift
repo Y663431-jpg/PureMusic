@@ -84,10 +84,10 @@ struct HomeView: View {
                 } else {
                     homeContent.frame(maxHeight: .infinity, alignment: .top).clipped().transition(.opacity)
                 }
-                MiniPlayerBar { showFullPlayer = true }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(AppTheme.canvasBackground(for: colorScheme).ignoresSafeArea())
+            .withMiniPlayerBar(showFullPlayer: $showFullPlayer)
             .toolbar(.hidden, for: .navigationBar)
             .sheet(item: $trackForPlaylist) { track in
                 AddToPlaylistSheet(track: track).presentationDetents([.medium, .large])
