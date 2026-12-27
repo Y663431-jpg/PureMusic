@@ -85,25 +85,33 @@ struct MiniPlayerBar: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
 
-                // 底部超细播放进度指示条
-                GeometryReader { proxy in
-                    let ratio = player.duration > 0 ? min(1, max(0, player.currentTime / player.duration)) : 0
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color.primary.opacity(0.12))
-                        Capsule()
-                            .fill(Color.accentColor)
-                            .frame(width: proxy.size.width * ratio)
-                    }
-                }
-                .frame(height: 2.5)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 4)
+                // 底部超细播放进度指示条（独立订阅 PlaybackClock，不触发整个 MiniPlayerBar 重绘）
+                MiniPlayerProgressLine()
+                    .frame(height: 2.5)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 4)
             }
             .pureGlassCard(cornerRadius: 24, tint: Color.pink.opacity(0.14), interactive: true)
             .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
+        }
+    }
+}
+
+private struct MiniPlayerProgressLine: View {
+    @ObservedObject private var clock = PlaybackClock.shared
+
+    var body: some View {
+        GeometryReader { proxy in
+            let ratio = clock.duration > 0 ? min(1, max(0, clock.currentTime / clock.duration)) : 0
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.12))
+                Capsule()
+                    .fill(Color.accentColor)
+                    .frame(width: proxy.size.width * ratio)
+            }
         }
     }
 }

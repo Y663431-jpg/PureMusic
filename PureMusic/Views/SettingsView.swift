@@ -277,8 +277,8 @@ struct SettingsView: View {
                 Divider()
                 infoRow(title: "歌词匹配引擎", value: "酷我 / 网易云官方 + LRCLIB 兜底")
                 Divider()
-                let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.1.0"
-                let buildNumber = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "11"
+                let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.2.0"
+                let buildNumber = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "12"
                 infoRow(title: "版本", value: "\(appVersion) (\(buildNumber)) 国内无损直连聚合版")
             }
             .padding(14)

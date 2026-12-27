@@ -144,28 +144,31 @@ private struct MixCover: View {
         let urls = tracks.compactMap(\.coverURL).filter { seen.insert($0).inserted }
         let albums = urls.filter { !$0.path.contains("/starheads/") }
         let artists = urls.filter { $0.path.contains("/starheads/") }
-        // Keep one retry for a portrait if the album CDN is unavailable.
         let preferred = Array(albums.prefix(artists.isEmpty ? 5 : 4))
         return preferred + Array(artists.prefix(5 - preferred.count))
     }
 
     var body: some View {
         let urls = coverCandidates
-        ArtworkView(url: urls.first, cornerRadius: 16, fallbackURLs: Array(urls.dropFirst()))
-            .id(urls)
-            .aspectRatio(1, contentMode: .fit)
-            .overlay(alignment: .bottomLeading) {
-                if daily {
-                    LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    HStack(alignment: .lastTextBaseline, spacing: 6) {
-                        Text(Date.now, format: .dateTime.day(.twoDigits))
-                            .font(.system(size: 38, weight: .regular, design: .serif))
-                        Image(systemName: "calendar").font(.body)
-                    }
-                    .padding(10).foregroundStyle(.white).accessibilityHidden(true)
+        ArtworkView(
+            url: urls.first,
+            cornerRadius: 16,
+            fallbackURLs: Array(urls.dropFirst()),
+            decodePixelSize: 280
+        )
+        .aspectRatio(1, contentMode: .fit)
+        .overlay(alignment: .bottomLeading) {
+            if daily {
+                LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                HStack(alignment: .lastTextBaseline, spacing: 6) {
+                    Text(Date.now, format: .dateTime.day(.twoDigits))
+                        .font(.system(size: 36, weight: .regular, design: .serif))
+                    Image(systemName: "calendar").font(.body)
                 }
+                .padding(10).foregroundStyle(.white).accessibilityHidden(true)
             }
+        }
     }
 }
 
@@ -189,17 +192,14 @@ struct MixShelf: View {
             }
             .buttonStyle(.plain).padding(.horizontal, 18)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 10) {
+                LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(FeaturedMix.allCases) { mix in
                         tile(mix)
-                            .containerRelativeFrame(.horizontal) { width, _ in
-                                min(size.isAccessibilitySize ? width * 0.7 : width * 0.41, 244)
-                            }
+                            .frame(width: size.isAccessibilitySize ? 190 : 148)
                     }
-                }.scrollTargetLayout()
+                }
+                .padding(.horizontal, 18)
             }
-            .contentMargins(.horizontal, 18, for: .scrollContent)
-            .scrollTargetBehavior(.viewAligned)
         }
     }
 
@@ -221,9 +221,9 @@ struct MixShelf: View {
         } label: {
             VStack(alignment: .leading, spacing: 5) {
                 MixCover(tracks: tracks, daily: mix == .daily)
-                Text(mix.info.title).font(.headline)
+                Text(mix.info.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                 Text(tracks.isEmpty ? mix.info.subtitle : "\(mix.info.subtitle) · \(tracks.count) 首")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
         .buttonStyle(.plain)
@@ -231,7 +231,7 @@ struct MixShelf: View {
     }
 }
 
-private struct MixDetail: View {
+struct MixDetail: View {
     @ObservedObject var store: FeaturedStore
     let mix: FeaturedMix
     @Binding var showFullPlayer: Bool

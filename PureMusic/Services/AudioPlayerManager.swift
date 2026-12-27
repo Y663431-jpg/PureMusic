@@ -5,6 +5,18 @@ import UIKit
 import Combine
 import Network
 
+/// 高频播放进度与当前歌词行独立状态对象，避免每 0.25s 触发整个主页 / 歌单 / 列表重绘导致滑动卡顿。
+@MainActor
+final class PlaybackClock: ObservableObject {
+    static let shared = PlaybackClock()
+
+    @Published var currentTime: TimeInterval = 0
+    @Published var duration: TimeInterval = 0
+    @Published var currentLyricIndex: Int = 0
+
+    private init() {}
+}
+
 @MainActor
 final class AudioPlayerManager: ObservableObject {
     static let shared = AudioPlayerManager()
@@ -25,8 +37,14 @@ final class AudioPlayerManager: ObservableObject {
     @Published private(set) var availableCandidates: [AudioStreamCandidate] = []
     @Published private(set) var activeCandidateID: String?
 
-    @Published var currentTime: TimeInterval = 0
-    @Published private(set) var duration: TimeInterval = 0
+    var currentTime: TimeInterval {
+        get { PlaybackClock.shared.currentTime }
+        set { PlaybackClock.shared.currentTime = newValue }
+    }
+    var duration: TimeInterval {
+        get { PlaybackClock.shared.duration }
+        set { PlaybackClock.shared.duration = newValue }
+    }
     @Published var playbackMode: PlaybackMode = .listLoop
 
     private(set) var vocalCues: [UUID: [VocalCue]] = [:]
@@ -50,7 +68,10 @@ final class AudioPlayerManager: ObservableObject {
     @Published private(set) var lyrics: [LyricLine] = []
     @Published private(set) var plainLyrics: String?
     @Published private(set) var lyricsSourceLabel: String?
-    @Published private(set) var currentLyricIndex: Int = 0
+    var currentLyricIndex: Int {
+        get { PlaybackClock.shared.currentLyricIndex }
+        set { PlaybackClock.shared.currentLyricIndex = newValue }
+    }
     @Published private(set) var isFetchingLyrics: Bool = false
 
     @Published var sleepTimerOption: SleepTimerOption = .off

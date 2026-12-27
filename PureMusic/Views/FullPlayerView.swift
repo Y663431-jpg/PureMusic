@@ -325,20 +325,12 @@ struct FullPlayerView: View {
     }
 
     private var progressBarSection: some View {
-        let maxDuration = max(player.duration, player.currentTrack?.duration ?? 0, 1)
-        return PlaybackScrubber(
-            currentTime: player.currentTime,
-            duration: maxDuration,
+        FullPlayerProgressBar(
             trackID: player.currentTrack?.id,
-            onBeginDrag: {
-                player.beginManualSeek()
-            },
-            onCancelDrag: {
-                player.cancelManualSeek()
-            },
-            onCommitSeek: { targetTime in
-                player.seek(to: targetTime)
-            }
+            fallbackDuration: player.currentTrack?.duration ?? 0,
+            onBeginDrag: { player.beginManualSeek() },
+            onCancelDrag: { player.cancelManualSeek() },
+            onCommitSeek: { player.seek(to: $0) }
         )
     }
 
@@ -976,11 +968,33 @@ private final class VocalCanvas: UIView {
     }
 }
 
+private struct FullPlayerProgressBar: View {
+    @ObservedObject private var clock = PlaybackClock.shared
+    let trackID: String?
+    let fallbackDuration: TimeInterval
+    let onBeginDrag: () -> Void
+    let onCancelDrag: () -> Void
+    let onCommitSeek: (TimeInterval) -> Void
+
+    var body: some View {
+        let maxDuration = max(clock.duration, fallbackDuration, 1)
+        PlaybackScrubber(
+            currentTime: clock.currentTime,
+            duration: maxDuration,
+            trackID: trackID,
+            onBeginDrag: onBeginDrag,
+            onCancelDrag: onCancelDrag,
+            onCommitSeek: onCommitSeek
+        )
+    }
+}
+
 private struct SyncedLyrics: View {
     @EnvironmentObject private var player: AudioPlayerManager
+    @ObservedObject private var clock = PlaybackClock.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var displayedIndex: Int?
-    private var activeIndex: Int { displayedIndex ?? player.currentLyricIndex }
+    private var activeIndex: Int { displayedIndex ?? clock.currentLyricIndex }
     @State private var browsing = false
     @State private var resumeTask: Task<Void, Never>?
 
@@ -1074,7 +1088,7 @@ private struct SyncedLyrics: View {
             SingingLine(line: line, active: distance == 0,
                         size: min(34, max(23, width * 0.09)),
                         end: index + 1 < player.lyrics.count ? player.lyrics[index + 1].time :
-                            (player.duration > line.time ? player.duration : line.time + 5))
+                            (clock.duration > line.time ? clock.duration : line.time + 5))
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 13)

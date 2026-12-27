@@ -24,6 +24,7 @@ struct HomeView: View {
     ]
 
     @StateObject private var mixes = FeaturedStore()
+    @StateObject private var discovery = DiscoveryStore()
     @Environment(\.scenePhase) private var phase
     @State private var searching = false
     @State private var request: Task<Void, Never>?
@@ -40,17 +41,42 @@ struct HomeView: View {
         picks.filter { engine.profile.blocked[$0.radioKey] == nil }
     }
 
+    private var greetingText: String {
+        let hour = Calendar.current.component(.hour, from: Date())
+        switch hour {
+        case 5..<11: return "早上好"
+        case 11..<14: return "中午好"
+        case 14..<18: return "下午好"
+        case 18..<23: return "晚上好"
+        default: return "深夜好"
+        }
+    }
+
+    private var recommendedArtists: [String] {
+        let defaults = ["周杰伦", "陈奕迅", "王心凌", "林俊杰", "邓紫棋", "薛之谦", "孙燕姿", "王菲", "告五人", "Taylor Swift"]
+        var seen = Set<String>()
+        var combined: [String] = []
+        for name in engine.profile.seeds + defaults {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, seen.insert(trimmed).inserted {
+                combined.append(trimmed)
+            }
+            if combined.count >= 12 { break }
+        }
+        return combined
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 if !searching && !typeSize.isAccessibilitySize {
-                    HStack(spacing: 5) {
-                        Text("主页").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(greetingText).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                         Spacer()
                         Image(systemName: "waveform").foregroundStyle(.pink)
                         Text("Sonir").font(.title3.bold())
                     }
-                        .padding(.horizontal, 18).padding(.vertical, 6)
+                    .padding(.horizontal, 18).padding(.vertical, 6)
                 }
                 searchBar.padding(.horizontal, 18).padding(.bottom, 10)
                 if searching {
@@ -131,72 +157,136 @@ struct HomeView: View {
         withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { searching = active }
     }
 
+    private var quickAccessChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                NavigationLink {
+                    MixDetail(store: mixes, mix: .daily, showFullPlayer: $showFullPlayer)
+                } label: {
+                    quickChipLabel("每日推荐", icon: "calendar", tint: .pink)
+                }
+                NavigationLink {
+                    ChartDetailView(category: .hot, initialTracks: discovery.chartTracks[.hot] ?? [], showFullPlayer: $showFullPlayer)
+                } label: {
+                    quickChipLabel("热歌榜", icon: "flame.fill", tint: .orange)
+                }
+                NavigationLink {
+                    ChartDetailView(category: .soaring, initialTracks: discovery.chartTracks[.soaring] ?? [], showFullPlayer: $showFullPlayer)
+                } label: {
+                    quickChipLabel("飙升榜", icon: "chart.line.uptrend.xyaxis", tint: .purple)
+                }
+                NavigationLink {
+                    MixDetail(store: mixes, mix: .lossless, showFullPlayer: $showFullPlayer)
+                } label: {
+                    quickChipLabel("无损精选", icon: "hifispeaker.2.fill", tint: .blue)
+                }
+                NavigationLink {
+                    MixDetail(store: mixes, mix: .releases, showFullPlayer: $showFullPlayer)
+                } label: {
+                    quickChipLabel("新歌速递", icon: "sparkles", tint: .teal)
+                }
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 18)
+        }
+    }
+
+    private func quickChipLabel(_ title: String, icon: String, tint: Color) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(tint)
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            colorScheme == .dark ? Color.white.opacity(0.08) : Color(.secondarySystemGroupedBackground),
+            in: Capsule()
+        )
+        .overlay(Capsule().strokeBorder(AppTheme.subtleBorder(for: colorScheme), lineWidth: 0.5))
+    }
+
     private var homeContent: some View {
-        ScrollView(showsIndicators: false) {
-            LazyVStack(alignment: .leading, spacing: 18) {
-                RadioCard(showFullPlayer: $showFullPlayer, preview: featured.first)
+        let currentFeatured = featured
+        return ScrollView(showsIndicators: false) {
+            LazyVStack(alignment: .leading, spacing: 20) {
+                quickAccessChips
+
+                RadioCard(showFullPlayer: $showFullPlayer, preview: currentFeatured.first)
                     .padding(.horizontal, 18)
 
                 MixShelf(store: mixes, showFullPlayer: $showFullPlayer)
 
+                ChartsShelfView(store: discovery, showFullPlayer: $showFullPlayer)
+
+                ArtistsShelfView(store: discovery, artists: recommendedArtists, showFullPlayer: $showFullPlayer)
+
                 if !library.recentTracks.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 10) {
                         Text("最近播放").font(.title2.bold()).padding(.horizontal, 18)
                         ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(alignment: .top, spacing: 12) {
+                            LazyHStack(alignment: .top, spacing: 12) {
                                 ForEach(library.recentTracks.prefix(20)) { track in
                                     Button {
                                         HapticManager.shared.impact(.light)
                                         player.play(track: track, in: library.recentTracks)
                                     } label: {
-                                        VStack(alignment: .leading, spacing: 7) {
-                                            ArtworkView(url: track.coverURL, cornerRadius: 15)
-                                                .aspectRatio(1, contentMode: .fit)
-                                            Text(track.title).font(.subheadline.weight(.medium))
-                                            Text(track.artist).font(.caption).foregroundStyle(.secondary)
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            ArtworkView(url: track.coverURL, cornerRadius: 14, decodePixelSize: 240)
+                                                .frame(width: 122, height: 122)
+                                            Text(track.title).font(.subheadline.weight(.medium)).lineLimit(1)
+                                            Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                         }
-                                        .lineLimit(2)
-                                        .multilineTextAlignment(.leading)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .containerRelativeFrame(.horizontal, count: typeSize.isAccessibilitySize ? 2 : 3, spacing: 12)
+                                        .frame(width: 122, alignment: .leading)
                                     }
                                     .buttonStyle(.plain)
                                 }
                             }
-                            .scrollTargetLayout()
+                            .padding(.horizontal, 18)
                         }
-                        .scrollTargetBehavior(.viewAligned)
-                        .padding(.horizontal, 18)
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text("热门精选").font(.title2.bold())
-                        Spacer()
-                        Button { refreshID += 1 } label: {
-                            Label("换一批", systemImage: "arrow.clockwise")
-                                .font(.subheadline.weight(.medium))
-                                .padding(.horizontal, 12).frame(minHeight: 44)
-                                .pureGlassCapsule()
-                        }
-                        .buttonStyle(.plain).disabled(loadingPicks)
+                MoodChannelsGridView(showFullPlayer: $showFullPlayer)
+
+                HStack {
+                    Text("热门精选").font(.title2.bold())
+                    Spacer()
+                    Button { refreshID += 1 } label: {
+                        Label("换一批", systemImage: "arrow.clockwise")
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 12).frame(minHeight: 38)
+                            .background(
+                                colorScheme == .dark ? Color.white.opacity(0.08) : Color(.secondarySystemGroupedBackground),
+                                in: Capsule()
+                            )
                     }
-                    if loadingPicks {
-                        ProgressView().frame(maxWidth: .infinity).padding()
-                    } else if featured.isEmpty {
-                        Text("暂时没有可用歌曲，点「换一批」重试。")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    ForEach(featured) { track in
-                        TrackRowView(track: track, isActive: player.currentTrack?.id == track.id,
-                                     onTap: { player.play(track: track, in: featured) },
-                                     onAddToPlaylist: { trackForPlaylist = $0 })
-                    }
+                    .buttonStyle(.plain).disabled(loadingPicks)
                 }
                 .padding(.horizontal, 18)
+
+                if loadingPicks {
+                    ProgressView().frame(maxWidth: .infinity).padding()
+                } else if currentFeatured.isEmpty {
+                    Text("暂时没有可用歌曲，点「换一批」重试。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .padding(.horizontal, 18)
+                } else {
+                    ForEach(currentFeatured) { track in
+                        TrackRowView(
+                            track: track,
+                            isActive: player.currentTrack?.id == track.id,
+                            onTap: { player.play(track: track, in: currentFeatured) },
+                            onAddToPlaylist: { trackForPlaylist = $0 }
+                        )
+                        .padding(.horizontal, 18)
+                    }
+                }
             }
-            .padding(.bottom, 20)
+            .padding(.bottom, 22)
         }
     }
 
