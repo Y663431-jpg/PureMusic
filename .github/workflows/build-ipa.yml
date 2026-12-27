@@ -8,14 +8,14 @@ on:
   workflow_dispatch:
     inputs:
       alternate_runner:
-        description: Use macOS 15 when the default runner pool is busy
+        description: Use macos-15-intel when macos-26-intel is busy
         type: boolean
         default: false
 
 jobs:
   build-ipa:
     name: Build PureMusic Unsigned IPA
-    runs-on: ${{ inputs.alternate_runner && 'macos-15' || 'macos-latest' }}
+    runs-on: ${{ inputs.alternate_runner && 'macos-15-intel' || 'macos-26-intel' }}
 
     steps:
       - name: Checkout repository
