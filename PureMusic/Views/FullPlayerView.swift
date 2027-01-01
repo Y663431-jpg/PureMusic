@@ -35,9 +35,14 @@ struct FullPlayerView: View {
     @State private var showSleepTimerDialog = false
 
     @State private var contentVisible = false
+    @State private var lyricsVisible = false
+    @State private var auxBadgesVisible = true
+    @State private var lyricsTransitionTask: Task<Void, Never>?
     @State private var dragOffset: CGFloat = 0
     @State private var dragLockedAsVerticalDismiss: Bool? = nil
     @State private var isScrubbingProgress = false
+
+    private static let lyricsMorphSpring: Animation = .spring(response: 0.42, dampingFraction: 0.88)
 
     private enum PlayerDisplayTab: String, CaseIterable, Identifiable {
         case artwork = "封面"
@@ -51,6 +56,7 @@ struct FullPlayerView: View {
     private var art: URL? { player.currentTrack?.coverURL }
 
     private func dismissPlayer() {
+        lyricsTransitionTask?.cancel()
         showOptions = false
         dragLockedAsVerticalDismiss = nil
         withAnimation(reduceMotion ? nil : PlayerTransitionSpec.spring) {
@@ -157,21 +163,18 @@ struct FullPlayerView: View {
 
                     if wide {
                         HStack(spacing: 30) {
-                            stage
+                            wideStage
                             VStack(spacing: 8) {
-                                metadata
+                                coreHeaderRow(compactText: false)
+                                auxiliaryBadges
                                 controls(compact: true)
                             }
                             .frame(width: geo.size.width * 0.43)
                         }
                     } else {
-                        VStack(spacing: compact ? 5 : 10) {
-                            if showingLyrics {
-                                metadata
-                                    .gesture(dismissDragGesture)
-                            }
-                            stage
-                            if !showingLyrics { metadata }
+                        VStack(spacing: compact ? 6 : 10) {
+                            portraitStage(compact: compact)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
                             controls(compact: compact)
                         }
                     }
@@ -253,6 +256,7 @@ struct FullPlayerView: View {
             }
         }
         .onDisappear {
+            lyricsTransitionTask?.cancel()
             player.cancelManualSeek()
             dismissDragProgress = 0
         }
@@ -288,25 +292,71 @@ struct FullPlayerView: View {
 
     private func toggleLyrics() {
         HapticManager.shared.selection()
-        withAnimation(reduceMotion ? nil : PlayerTransitionSpec.spring) {
-            displayTab = showingLyrics ? .artwork : .lyrics
+        lyricsTransitionTask?.cancel()
+        let toLyrics = !showingLyrics
+
+        if reduceMotion {
+            displayTab = toLyrics ? .lyrics : .artwork
+            lyricsVisible = toLyrics
+            auxBadgesVisible = !toLyrics
+            return
+        }
+
+        if toLyrics {
+            // 1. 附属标签（无损音质 / 漫游标签）先快速淡出（0.13s），严禁压住歌词
+            withAnimation(.easeOut(duration: 0.13)) {
+                auxBadgesVisible = false
+            }
+            // 2. 唯一封面实例与唯一核心标题栏使用高阻尼无过冲弹簧平滑位移与缩放
+            withAnimation(Self.lyricsMorphSpring) {
+                displayTab = .lyrics
+            }
+            // 3. 歌词层已在 ZStack 中常驻并静默对齐当前句，延迟 0.09s 柔和淡入
+            lyricsTransitionTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(90))
+                guard !Task.isCancelled, showingLyrics else { return }
+                withAnimation(.easeOut(duration: 0.22)) {
+                    lyricsVisible = true
+                }
+            }
+        } else {
+            // 1. 切回封面页时，先让歌词层快速淡出（0.14s），彻底杜绝透字串层
+            withAnimation(.easeOut(duration: 0.14)) {
+                lyricsVisible = false
+            }
+            // 2. 唯一封面与唯一标题栏高阻尼无过冲平滑落位
+            withAnimation(Self.lyricsMorphSpring) {
+                displayTab = .artwork
+            }
+            // 3. 封面落位尾声淡入附属标签
+            lyricsTransitionTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(140))
+                guard !Task.isCancelled, !showingLyrics else { return }
+                withAnimation(.easeOut(duration: 0.18)) {
+                    auxBadgesVisible = true
+                }
+            }
         }
     }
 
-    private func cover(side: CGFloat, applyPlaybackScale: Bool = false) -> some View {
-        let isLarge = side >= 80
-        let corner: CGFloat = isLarge ? 16 : 8
+    private func singleCover(side: CGFloat, corner: CGFloat, applyPlaybackScale: Bool) -> some View {
         let playbackScale: CGFloat = (applyPlaybackScale && !player.isPlaying && !reduceMotion) ? 0.86 : 1.0
 
         return ZStack {
-            ArtworkView(url: art, cornerRadius: corner, decodePixelSize: isLarge ? 720 : 180)
-                .id(player.currentTrack?.id)
-                .transition(reduceMotion ? .opacity : .asymmetric(
-                    insertion: .scale(scale: 0.92).combined(with: .opacity),
-                    removal: .scale(scale: 1.04).combined(with: .opacity)))
+            ArtworkView(
+                url: art,
+                cornerRadius: corner,
+                decodePixelSize: 720,
+                fixedSize: CGSize(width: side, height: side)
+            )
+            .id(player.currentTrack?.id)
+            .transition(reduceMotion ? .opacity : .asymmetric(
+                insertion: .scale(scale: 0.92).combined(with: .opacity),
+                removal: .scale(scale: 1.04).combined(with: .opacity)))
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.42), value: player.currentTrack?.id)
         .frame(width: side, height: side)
+        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: corner, style: .continuous).strokeBorder(.white.opacity(0.12)))
         .shadow(
             color: .black.opacity(player.isPlaying ? 0.44 : 0.22),
@@ -315,85 +365,169 @@ struct FullPlayerView: View {
         )
         .scaleEffect(playbackScale)
         .animation(reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.78), value: player.isPlaying)
-        .matchedGeometryEffect(
-            id: PlayerTransitionSpec.artworkID,
-            in: namespace,
-            properties: .frame
-        )
     }
 
-    private var stage: some View {
+    private func portraitStage(compact: Bool) -> some View {
+        GeometryReader { stageGeo in
+            let width = max(1, stageGeo.size.width)
+            let height = max(1, stageGeo.size.height)
+            let smallCoverSide: CGFloat = 52
+            let headerHeight: CGFloat = 54
+            let topMargin: CGFloat = 4
+            let auxReserved: CGFloat = player.roaming ? 74 : 36
+            let headerToAuxGap: CGFloat = compact ? 4 : 6
+            let coverToHeaderGap: CGFloat = compact ? 10 : 16
+
+            let artworkAuxY = max(topMargin, height - auxReserved)
+            let artworkHeaderY = max(topMargin, artworkAuxY - headerHeight - headerToAuxGap)
+            let availableCoverHeight = max(120, artworkHeaderY - coverToHeaderGap)
+            let bigCoverSide = max(120, min(width, availableCoverHeight))
+            let bigCoverX = (width - bigCoverSide) / 2
+            let bigCoverY = max(topMargin, (availableCoverHeight - bigCoverSide) / 2)
+
+            let coverSide = showingLyrics ? smallCoverSide : bigCoverSide
+            let coverCorner: CGFloat = showingLyrics ? 10 : 16
+            let coverX = showingLyrics ? 0 : bigCoverX
+            let coverY = showingLyrics ? topMargin : bigCoverY
+
+            let headerLeading: CGFloat = showingLyrics ? (smallCoverSide + 12) : 0
+            let headerY: CGFloat = showingLyrics ? topMargin : artworkHeaderY
+            let headerWidth: CGFloat = max(1, width - headerLeading)
+
+            let lyricsTop: CGFloat = topMargin + smallCoverSide + 12
+            let lyricsHeight: CGFloat = max(1, height - lyricsTop)
+
+            ZStack(alignment: .topLeading) {
+                // 层级 1（底层）：常驻保活歌词视图，隐藏时后台静默对齐当前句，切出时 0.14s 快速退场不透字
+                SyncedLyrics(isVisible: showingLyrics)
+                    .id(player.currentTrack?.id)
+                    .frame(width: width, height: lyricsHeight)
+                    .clipped()
+                    .padding(.top, lyricsTop)
+                    .opacity(contentVisible && lyricsVisible ? 1 : 0)
+                    .allowsHitTesting(showingLyrics && lyricsVisible)
+                    .accessibilityHidden(!showingLyrics)
+                    .zIndex(1)
+
+                // 层级 2：单一附属标签层（仅封面页展示，切进歌词 0.13s 内快速淡出）
+                auxiliaryBadges
+                    .frame(width: width, alignment: .leading)
+                    .padding(.top, artworkAuxY)
+                    .opacity(contentVisible && auxBadgesVisible ? 1 : 0)
+                    .allowsHitTesting(!showingLyrics && auxBadgesVisible)
+                    .accessibilityHidden(showingLyrics)
+                    .zIndex(2)
+
+                // 层级 3：唯一核心标题 + 操作按钮实例，平滑位移杜绝双影重叠，zIndex 始终高于歌词
+                coreHeaderRow(compactText: showingLyrics)
+                    .frame(width: headerWidth, height: headerHeight, alignment: .leading)
+                    .padding(.leading, headerLeading)
+                    .padding(.top, headerY)
+                    .zIndex(3)
+                    .gesture(showingLyrics ? dismissDragGesture : nil)
+
+                // 层级 4（顶层）：唯一封面实例，严格在 Safe Area 内 1:1 比例缩放位移，zIndex 最高
+                Button(action: toggleLyrics) {
+                    singleCover(side: coverSide, corner: coverCorner, applyPlaybackScale: !showingLyrics)
+                }
+                .accessibilityLabel(showingLyrics ? "显示封面" : "显示歌词")
+                .matchedGeometryEffect(
+                    id: PlayerTransitionSpec.artworkID,
+                    in: namespace,
+                    properties: .frame
+                )
+                .padding(.leading, coverX)
+                .padding(.top, coverY)
+                .zIndex(4)
+            }
+            .frame(width: width, height: height, alignment: .topLeading)
+        }
+    }
+
+    private var wideStage: some View {
         GeometryReader { proxy in
             let size = proxy.size
-            if showingLyrics {
-                SyncedLyrics()
+            let side = max(120, min(size.width, size.height - 12))
+            ZStack {
+                SyncedLyrics(isVisible: showingLyrics)
                     .id(player.currentTrack?.id)
-                    .opacity(contentVisible ? 1 : 0)
-                    .animation(reduceMotion ? nil : PlayerTransitionSpec.spring, value: contentVisible)
-            } else {
+                    .frame(width: size.width, height: size.height)
+                    .clipped()
+                    .opacity(contentVisible && lyricsVisible ? 1 : 0)
+                    .allowsHitTesting(showingLyrics && lyricsVisible)
+                    .accessibilityHidden(!showingLyrics)
+                    .zIndex(1)
+
                 Button(action: toggleLyrics) {
-                    cover(side: max(1, min(size.width, size.height - 12)), applyPlaybackScale: true)
+                    singleCover(side: side, corner: 16, applyPlaybackScale: !showingLyrics)
                 }
                 .accessibilityLabel("显示歌词")
-                .frame(width: size.width, height: size.height)
+                .matchedGeometryEffect(
+                    id: PlayerTransitionSpec.artworkID,
+                    in: namespace,
+                    properties: .frame
+                )
+                .opacity(showingLyrics ? 0 : 1)
+                .allowsHitTesting(!showingLyrics)
+                .accessibilityHidden(showingLyrics)
+                .zIndex(4)
+            }
+            .frame(width: size.width, height: size.height)
+        }
+    }
+
+    private func coreHeaderRow(compactText: Bool) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(player.currentTrack?.title ?? "未在播放")
+                    .font(.system(size: compactText ? 18 : 22, weight: .bold))
+                Text(player.currentTrack?.artist ?? "PureMusic")
+                    .font(.system(size: compactText ? 15 : 19))
+                    .foregroundStyle(.white.opacity(0.68))
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.84)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .opacity(contentVisible ? 1 : 0)
+            .offset(y: (contentVisible || reduceMotion) ? 0 : 12)
+            .animation(reduceMotion ? nil : PlayerTransitionSpec.spring, value: contentVisible)
+
+            if let track = player.currentTrack {
+                PureGlassContainer(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Button { library.toggleFavorite(track) } label: {
+                            Image(systemName: library.isFavorite(track) ? "star.fill" : "star")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(library.isFavorite(track) ? .yellow : .white)
+                                .contentTransition(.symbolEffect(.replace))
+                                .frame(width: 36, height: 36)
+                                .pureGlassCircle(interactive: true)
+                                .frame(width: 42, height: 42)
+                                .contentShape(Rectangle())
+                        }.accessibilityLabel(library.isFavorite(track) ? "取消收藏" : "收藏")
+
+                        Button { showOptions = true } label: {
+                            Image(systemName: "ellipsis").font(.headline.bold())
+                                .frame(width: 36, height: 36)
+                                .pureGlassCircle(interactive: true)
+                                .frame(width: 42, height: 42)
+                                .contentShape(Rectangle())
+                        }.accessibilityLabel("更多")
+                        .anchorPreference(key: OptionsAnchor.self, value: .bounds) { $0 }
+                    }
+                }
+                .opacity(contentVisible ? 1 : 0)
+                .animation(reduceMotion ? nil : PlayerTransitionSpec.spring, value: contentVisible)
             }
         }
     }
 
-    private var metadata: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 10) {
-                if showingLyrics {
-                    Button(action: toggleLyrics) {
-                        cover(side: 52, applyPlaybackScale: false)
-                    }
-                    .accessibilityLabel("显示封面")
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(player.currentTrack?.title ?? "未在播放")
-                        .font(.system(size: showingLyrics ? 18 : 22, weight: .bold))
-                    Text(player.currentTrack?.artist ?? "PureMusic")
-                        .font(.system(size: showingLyrics ? 16 : 20)).foregroundStyle(.white.opacity(0.68))
-                }
-                .lineLimit(1).minimumScaleFactor(0.84)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .opacity(contentVisible ? 1 : 0)
-                .offset(y: (contentVisible || reduceMotion) ? 0 : 12)
-                .animation(reduceMotion ? nil : PlayerTransitionSpec.spring, value: contentVisible)
-
-                if let track = player.currentTrack {
-                    PureGlassContainer(spacing: 8) {
-                        HStack(spacing: 6) {
-                            Button { library.toggleFavorite(track) } label: {
-                                Image(systemName: library.isFavorite(track) ? "star.fill" : "star")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(library.isFavorite(track) ? .yellow : .white)
-                                    .contentTransition(.symbolEffect(.replace))
-                                    .frame(width: 36, height: 36)
-                                    .pureGlassCircle(interactive: true)
-                                    .frame(width: 42, height: 42)
-                                    .contentShape(Rectangle())
-                            }.accessibilityLabel(library.isFavorite(track) ? "取消收藏" : "收藏")
-
-                            Button { showOptions = true } label: {
-                                Image(systemName: "ellipsis").font(.headline.bold())
-                                    .frame(width: 36, height: 36)
-                                    .pureGlassCircle(interactive: true)
-                                    .frame(width: 42, height: 42)
-                                    .contentShape(Rectangle())
-                            }.accessibilityLabel("更多")
-                            .anchorPreference(key: OptionsAnchor.self, value: .bounds) { $0 }
-                        }
-                    }
-                    .opacity(contentVisible ? 1 : 0)
-                    .animation(reduceMotion ? nil : PlayerTransitionSpec.spring, value: contentVisible)
-                }
-            }
+    private var auxiliaryBadges: some View {
+        VStack(alignment: .leading, spacing: 6) {
             PlaybackQuality {
                 HapticManager.shared.selection()
                 showQualitySheet = true
             }
-            .opacity(contentVisible ? 1 : 0)
             .offset(y: (contentVisible || reduceMotion) ? 0 : 14)
             .animation(reduceMotion ? nil : PlayerTransitionSpec.spring, value: contentVisible)
 
@@ -407,7 +541,6 @@ struct FullPlayerView: View {
                 }
                 .font(.footnote)
                 .foregroundStyle(.white.opacity(0.8))
-                .opacity(contentVisible ? 1 : 0)
                 .offset(y: (contentVisible || reduceMotion) ? 0 : 14)
                 .animation(reduceMotion ? nil : PlayerTransitionSpec.spring, value: contentVisible)
             }
@@ -978,11 +1111,12 @@ private struct SingingLine: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let line: LyricLine
     let active: Bool
+    let isPaused: Bool
     let size: CGFloat
     let end: TimeInterval
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !active || !player.isPlaying)) { _ in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: isPaused || !active || !player.isPlaying)) { _ in
             VocalText(line: line, size: size, cues: player.vocalCues[line.id] ?? [],
                       end: end, position: active ? player.lyricClock : nil, stepped: reduceMotion)
         }
@@ -1152,6 +1286,8 @@ private struct FullPlayerProgressBar: View {
 }
 
 private struct SyncedLyrics: View {
+    let isVisible: Bool
+
     @EnvironmentObject private var player: AudioPlayerManager
     @ObservedObject private var clock = PlaybackClock.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1169,7 +1305,7 @@ private struct SyncedLyrics: View {
             } else if !player.lyrics.isEmpty {
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
-                        LazyVStack(alignment: .leading, spacing: 0) {
+                        VStack(alignment: .leading, spacing: 0) {
                             ForEach(player.lyrics.indices, id: \.self) { i in
                                 lyric(player.lyrics[i], index: i, width: geo.size.width)
                             }
@@ -1183,23 +1319,43 @@ private struct SyncedLyrics: View {
                     ], startPoint: .top, endPoint: .bottom))
                     .simultaneousGesture(DragGesture(minimumDistance: 9)
                         .onChanged { _ in
+                            guard isVisible else { return }
                             resumeTask?.cancel()
                             browsing = true
                         }
                         .onEnded { _ in
+                            guard isVisible else { return }
                             resumeTask = Task { @MainActor in
                                 try? await Task.sleep(for: .seconds(4))
                                 if !Task.isCancelled { browsing = false }
                             }
                         })
                     .onDisappear { resumeTask?.cancel() }
-                    .onAppear { proxy.scrollTo(activeIndex, anchor: UnitPoint(x: 0.5, y: 0.34)) }
-                    .task(id: player.isPlaying) {
-                        guard player.isPlaying else {
-                            displayedIndex = nil
+                    .onAppear { snapToCurrent(proxy) }
+                    .onChange(of: player.lyrics.count) { _, _ in
+                        snapToCurrent(proxy)
+                    }
+                    .onChange(of: clock.currentLyricIndex) { _, _ in
+                        if !isVisible {
+                            snapToCurrent(proxy)
+                        }
+                    }
+                    .onChange(of: isVisible) { _, visible in
+                        if visible {
+                            resumeTask?.cancel()
+                            browsing = false
+                            snapToCurrent(proxy)
+                        } else {
+                            resumeTask?.cancel()
+                            browsing = false
+                        }
+                    }
+                    .task(id: "\(player.isPlaying)-\(isVisible)") {
+                        guard player.isPlaying, isVisible else {
+                            if !player.isPlaying { displayedIndex = nil }
                             return
                         }
-                        // Read the audio clock locally. Only publish a change at a line boundary.
+                        // Read the audio clock locally while lyrics are visible. Only publish a change at a line boundary.
                         while !Task.isCancelled {
                             let index = lineIndex(at: player.lyricClock + 0.10)
                             if displayedIndex != index { displayedIndex = index }
@@ -1207,8 +1363,18 @@ private struct SyncedLyrics: View {
                             catch { return }
                         }
                     }
-                    .onChange(of: activeIndex) { _, _ in follow(proxy) }
-                    .onChange(of: browsing) { _, _ in follow(proxy) }
+                    .onChange(of: activeIndex) { _, _ in
+                        if isVisible {
+                            follow(proxy)
+                        } else {
+                            snapToCurrent(proxy)
+                        }
+                    }
+                    .onChange(of: browsing) { _, _ in
+                        if isVisible {
+                            follow(proxy)
+                        }
+                    }
                 }
             } else if let plain = player.plainLyrics, !plain.isEmpty {
                 ScrollView { Text(plain).font(.title2.bold()).lineSpacing(10).frame(maxWidth: .infinity, alignment: .leading) }
@@ -1226,6 +1392,18 @@ private struct SyncedLyrics: View {
             if lines[mid].time <= time { low = mid + 1 } else { high = mid }
         }
         return max(0, low - 1)
+    }
+
+    private func snapToCurrent(_ proxy: ScrollViewProxy) {
+        guard !player.lyrics.isEmpty else { return }
+        let target = player.isPlaying ? lineIndex(at: player.lyricClock + 0.10) : clock.currentLyricIndex
+        let clamped = min(max(0, target), player.lyrics.count - 1)
+        displayedIndex = clamped
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            proxy.scrollTo(clamped, anchor: UnitPoint(x: 0.5, y: 0.34))
+        }
     }
 
     private func follow(_ proxy: ScrollViewProxy) {
@@ -1248,6 +1426,7 @@ private struct SyncedLyrics: View {
             browsing = false
         } label: {
             SingingLine(line: line, active: distance == 0,
+                        isPaused: !isVisible,
                         size: min(34, max(23, width * 0.09)),
                         end: index + 1 < player.lyrics.count ? player.lyrics[index + 1].time :
                             (clock.duration > line.time ? clock.duration : line.time + 5))

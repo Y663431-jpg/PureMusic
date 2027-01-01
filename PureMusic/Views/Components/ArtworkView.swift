@@ -84,6 +84,7 @@ struct ArtworkView: View {
     var cornerRadius: CGFloat = 12
     var fallbackURLs: [URL] = []
     var decodePixelSize: CGFloat = 320
+    var fixedSize: CGSize? = nil
     @State private var loadedImage: UIImage?
     @State private var loadedKey: String?
 
@@ -105,8 +106,8 @@ struct ArtworkView: View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let displayImage = (loadedKey == taskKey ? loadedImage : nil) ?? cachedSyncImage
 
-        Color.clear
-            .overlay {
+        Group {
+            if let fixedSize {
                 ZStack {
                     Color.white.opacity(0.08)
 
@@ -114,19 +115,42 @@ struct ArtworkView: View {
                         Image(uiImage: image)
                             .resizable()
                             .scaledToFill()
+                            .frame(width: fixedSize.width, height: fixedSize.height)
+                            .clipped()
                     } else {
                         Image(systemName: "music.note")
                             .font(.system(size: 20, weight: .medium))
                             .foregroundStyle(.white.opacity(0.38))
                     }
                 }
+                .frame(width: fixedSize.width, height: fixedSize.height)
+                .clipShape(shape)
+                .contentShape(shape)
+            } else {
+                Color.clear
+                    .overlay {
+                        ZStack {
+                            Color.white.opacity(0.08)
+
+                            if let image = displayImage {
+                                Image(uiImage: image)
+                                    .resizable()
+                                    .scaledToFill()
+                            } else {
+                                Image(systemName: "music.note")
+                                    .font(.system(size: 20, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.38))
+                            }
+                        }
+                    }
+                    .clipped()
+                    .clipShape(shape)
+                    .contentShape(shape)
             }
-            .clipped()
-            .clipShape(shape)
-            .contentShape(shape)
-            .task(id: taskKey) {
-                await loadArtwork()
-            }
+        }
+        .task(id: taskKey) {
+            await loadArtwork()
+        }
     }
 
     private func loadArtwork() async {
