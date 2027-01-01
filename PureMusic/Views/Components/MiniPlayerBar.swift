@@ -11,19 +11,17 @@ struct MiniPlayerBar: View {
     let namespace: Namespace.ID
     let onExpand: () -> Void
 
-    private let barShape = RoundedRectangle(cornerRadius: 24, style: .continuous)
-
     var body: some View {
         if let track = player.currentTrack {
             VStack(spacing: 0) {
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     Button {
                         HapticManager.shared.impact(.light)
                         onExpand()
                     } label: {
                         HStack(spacing: 10) {
                             ArtworkView(url: track.coverURL, cornerRadius: 10, decodePixelSize: 160)
-                                .frame(width: 44, height: 44)
+                                .frame(width: 42, height: 42)
                                 .matchedGeometryEffect(
                                     id: PlayerTransitionSpec.artworkID,
                                     in: namespace,
@@ -65,59 +63,55 @@ struct MiniPlayerBar: View {
                     .buttonStyle(.plain)
                     .accessibilityHint("打开完整播放器")
 
-                    PureGlassContainer(spacing: 8) {
-                        HStack(spacing: 4) {
-                            Button {
-                                player.togglePlayPause()
-                            } label: {
-                                Group {
-                                    if player.isLoading {
-                                        ProgressView()
-                                            .scaleEffect(0.8)
-                                    } else {
-                                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                                            .font(.system(size: 18, weight: .semibold))
-                                            .contentTransition(.symbolEffect(.replace))
-                                    }
+                    HStack(spacing: 2) {
+                        Button {
+                            player.togglePlayPause()
+                        } label: {
+                            Group {
+                                if player.isLoading {
+                                    ProgressView()
+                                        .scaleEffect(0.8)
+                                } else {
+                                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                                        .font(.system(size: 18, weight: .semibold))
+                                        .contentTransition(.symbolEffect(.replace))
                                 }
+                            }
+                            .frame(width: 40, height: 40)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
+
+                        Button {
+                            player.nextTrack(userInitiated: true)
+                        } label: {
+                            Image(systemName: "forward.fill")
+                                .font(.system(size: 16, weight: .semibold))
                                 .frame(width: 40, height: 40)
                                 .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
-
-                            Button {
-                                player.nextTrack(userInitiated: true)
-                            } label: {
-                                Image(systemName: "forward.fill")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .frame(width: 40, height: 40)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("下一首")
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("下一首")
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(.leading, 12)
+                .padding(.trailing, 8)
+                .padding(.top, 7)
+                .padding(.bottom, 5)
 
                 // 底部超细播放进度指示条（独立订阅 PlaybackClock，不触发整个 MiniPlayerBar 重绘）
                 MiniPlayerProgressLine()
                     .frame(height: 2.5)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 4)
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, 5)
             }
-            .background {
-                Color.clear
-                    .pureGlassCard(cornerRadius: 24, tint: Color.pink.opacity(0.14), interactive: true)
-                    .matchedGeometryEffect(
-                        id: PlayerTransitionSpec.containerID,
-                        in: namespace
-                    )
-            }
-            .clipShape(barShape)
-            .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
+            // 直接应用原生 iOS 26/27 液态玻璃（外层不套 clipShape，不嵌套双层 GlassEffectContainer，完整保留折射与边缘高光）
+            .pureGlassCapsule(tint: nil, interactive: true)
+            .matchedGeometryEffect(
+                id: PlayerTransitionSpec.containerID,
+                in: namespace
+            )
             .padding(.horizontal, 14)
         }
     }
@@ -140,7 +134,7 @@ private struct MiniPlayerProgressLine: View {
     }
 }
 
-/// 为子页面底部预留悬浮 MiniPlayerBar + TabBar 的安全滚动空间，避免重复渲染多份 MiniPlayerBar 破坏 matchedGeometryEffect。
+/// 为子页面底部预留悬浮 MiniPlayerBar 的安全滚动空间（原生 TabView 已自带 TabBar 安全区）。
 struct MiniPlayerInsetModifier: ViewModifier {
     @EnvironmentObject private var player: AudioPlayerManager
     @Binding var showFullPlayer: Bool
@@ -149,7 +143,7 @@ struct MiniPlayerInsetModifier: ViewModifier {
         content
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 Color.clear
-                    .frame(height: player.currentTrack != nil ? 148 : 78)
+                    .frame(height: player.currentTrack != nil ? 76 : 0)
                     .allowsHitTesting(false)
             }
     }

@@ -21,29 +21,25 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select Xcode 26 for iOS 26 Liquid Glass SDK
+      - name: Select Xcode 26/27 for iOS Liquid Glass SDK
         run: |
-          if [ -d "/Applications/Xcode_26.3.app/Contents/Developer" ]; then
-            echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
+          XCODE_LATEST=$(ls -d /Applications/Xcode_27*.app /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$XCODE_LATEST" ]; then
+            echo "DEVELOPER_DIR=${XCODE_LATEST}/Contents/Developer" >> "$GITHUB_ENV"
+          elif xcodebuild -version 2>/dev/null | grep -qE "Xcode (26|27)\."; then
+            echo "Using default Xcode 26/27"
           else
-            XCODE_26=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
-            if [ -n "$XCODE_26" ]; then
-              echo "DEVELOPER_DIR=${XCODE_26}/Contents/Developer" >> "$GITHUB_ENV"
-            elif xcodebuild -version 2>/dev/null | grep -q "Xcode 26\."; then
-              echo "Using default Xcode 26"
-            else
-              echo "Error: Xcode 26.x not found on runner! Refusing to fall back to Xcode 16."
-              ls -la /Applications/Xcode*.app || true
-              exit 1
-            fi
+            echo "Error: Xcode 26/27 not found on runner! Refusing to fall back to Xcode 16."
+            ls -la /Applications/Xcode*.app || true
+            exit 1
           fi
 
-      - name: Show and verify Xcode 26 environment
+      - name: Show and verify Xcode 26/27 environment
         run: |
           xcodebuild -version
           swift --version
-          if ! xcodebuild -version | grep -q "Xcode 26\."; then
-            echo "Error: Expected Xcode 26.x to preserve native iOS 26 Liquid Glass."
+          if ! xcodebuild -version | grep -qE "Xcode (26|27)\."; then
+            echo "Error: Expected Xcode 26/27 to preserve native iOS Liquid Glass."
             exit 1
           fi
 

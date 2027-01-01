@@ -362,18 +362,28 @@ struct FullPlayerView: View {
                 .animation(reduceMotion ? nil : PlayerTransitionSpec.spring, value: contentVisible)
 
                 if let track = player.currentTrack {
-                    HStack(spacing: 2) {
-                        Button { library.toggleFavorite(track) } label: {
-                            Image(systemName: library.isFavorite(track) ? "star.fill" : "star")
-                                .contentTransition(.symbolEffect(.replace))
-                                .frame(width: 36, height: 40)
-                        }.accessibilityLabel(library.isFavorite(track) ? "取消收藏" : "收藏")
-                        Button { showOptions = true } label: {
-                            Image(systemName: "ellipsis").font(.headline.bold())
-                                .frame(width: 32, height: 32).pureGlassCircle()
-                                .frame(width: 44, height: 44).contentShape(Rectangle())
-                        }.accessibilityLabel("更多")
-                        .anchorPreference(key: OptionsAnchor.self, value: .bounds) { $0 }
+                    PureGlassContainer(spacing: 8) {
+                        HStack(spacing: 6) {
+                            Button { library.toggleFavorite(track) } label: {
+                                Image(systemName: library.isFavorite(track) ? "star.fill" : "star")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(library.isFavorite(track) ? .yellow : .white)
+                                    .contentTransition(.symbolEffect(.replace))
+                                    .frame(width: 36, height: 36)
+                                    .pureGlassCircle(interactive: true)
+                                    .frame(width: 42, height: 42)
+                                    .contentShape(Rectangle())
+                            }.accessibilityLabel(library.isFavorite(track) ? "取消收藏" : "收藏")
+
+                            Button { showOptions = true } label: {
+                                Image(systemName: "ellipsis").font(.headline.bold())
+                                    .frame(width: 36, height: 36)
+                                    .pureGlassCircle(interactive: true)
+                                    .frame(width: 42, height: 42)
+                                    .contentShape(Rectangle())
+                            }.accessibilityLabel("更多")
+                            .anchorPreference(key: OptionsAnchor.self, value: .bounds) { $0 }
+                        }
                     }
                     .opacity(contentVisible ? 1 : 0)
                     .animation(reduceMotion ? nil : PlayerTransitionSpec.spring, value: contentVisible)
@@ -433,20 +443,27 @@ struct FullPlayerView: View {
                 Image(systemName: "speaker.wave.3.fill")
             }.font(.caption).foregroundStyle(.white.opacity(0.67))
 
-            HStack {
-                Button(action: toggleLyrics) {
-                    Image(systemName: "quote.bubble").frame(width: 44, height: 40)
-                        .background(.white.opacity(showingLyrics ? 0.22 : 0), in: RoundedRectangle(cornerRadius: 11))
-                }.accessibilityLabel(showingLyrics ? "返回封面" : "歌词")
-                Spacer()
-                RoutePicker().frame(width: 44, height: 44)
-                Spacer()
-                Button { showQueueSheet = true } label: {
-                    Image(systemName: "list.bullet").frame(width: 44, height: 44)
-                }.accessibilityLabel("播放队列")
+            PureGlassContainer(spacing: 16) {
+                HStack {
+                    Button(action: toggleLyrics) {
+                        Image(systemName: "quote.bubble")
+                            .frame(width: 46, height: 46)
+                            .pureGlassCircle(tint: showingLyrics ? .white.opacity(0.28) : nil, interactive: true)
+                    }.accessibilityLabel(showingLyrics ? "返回封面" : "歌词")
+                    Spacer()
+                    RoutePicker()
+                        .frame(width: 46, height: 46)
+                        .pureGlassCircle(interactive: true)
+                    Spacer()
+                    Button { showQueueSheet = true } label: {
+                        Image(systemName: "list.bullet")
+                            .frame(width: 46, height: 46)
+                            .pureGlassCircle(interactive: true)
+                    }.accessibilityLabel("播放队列")
+                }
             }
-            .padding(.horizontal, 22).font(.system(size: 21, weight: .medium))
-            .foregroundStyle(.white.opacity(0.85))
+            .padding(.horizontal, 18).font(.system(size: 19, weight: .medium))
+            .foregroundStyle(.white.opacity(0.92))
         }
         .fixedSize(horizontal: false, vertical: true)
         .opacity(contentVisible ? 1 : 0)
@@ -575,7 +592,7 @@ private struct PlayerOptionsMenu: View, Equatable {
             GlassEffectContainer {
                 content
                     .glassEffect(
-                        .regular.tint(.black.opacity(0.14)).interactive(),
+                        .regular.interactive(),
                         in: shape
                     )
             }

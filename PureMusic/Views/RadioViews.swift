@@ -51,7 +51,7 @@ struct RadioCard: View {
                 .foregroundStyle(.black)
                 .background(.white.opacity(0.93), in: Circle())
             }
-            .padding(.horizontal, 14).padding(.vertical, 12).pureGlassCard(cornerRadius: 24, tint: Color.pink.opacity(0.38), interactive: true)
+            .padding(.horizontal, 14).padding(.vertical, 12).pureGlassCard(cornerRadius: 24, tint: Color.pink.opacity(0.20), interactive: true)
         }
         .buttonStyle(.plain)
         .disabled(player.preparingRadio)

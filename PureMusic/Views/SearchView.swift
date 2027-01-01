@@ -68,22 +68,18 @@ struct HomeView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                if !searching && !typeSize.isAccessibilitySize {
-                    HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        Text(greetingText).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                        Spacer()
-                        Image(systemName: "waveform").foregroundStyle(.pink)
-                        Text("Sonir").font(.title3.bold())
-                    }
-                    .padding(.horizontal, 18).padding(.vertical, 6)
-                }
-                searchBar.padding(.horizontal, 18).padding(.bottom, 10)
+            ZStack {
                 if searching {
-                    searchContent.frame(maxHeight: .infinity, alignment: .top).clipped().transition(.opacity)
+                    searchContent.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).transition(.opacity)
                 } else {
-                    homeContent.frame(maxHeight: .infinity, alignment: .top).clipped().transition(.opacity)
+                    homeContent.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).transition(.opacity)
                 }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                searchBar
+                    .padding(.horizontal, 18)
+                    .padding(.top, 4)
+                    .padding(.bottom, 8)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(AppTheme.canvasBackground(for: colorScheme).ignoresSafeArea())
@@ -138,7 +134,13 @@ struct HomeView: View {
             }
             .accessibilityAddTraits(searching ? [] : .isButton)
             if searching {
-                Button("取消") { setSearch(false) }.foregroundStyle(.primary).fixedSize()
+                Button("取消") { setSearch(false) }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 48)
+                    .pureGlassCapsule(interactive: true)
+                    .fixedSize()
             }
         }
         .padding(.top, searching ? 10 : 4)
@@ -159,35 +161,38 @@ struct HomeView: View {
 
     private var quickAccessChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                NavigationLink {
-                    MixDetail(store: mixes, mix: .daily, showFullPlayer: $showFullPlayer)
-                } label: {
-                    quickChipLabel("每日推荐", icon: "calendar", tint: .pink)
-                }
-                NavigationLink {
-                    ChartDetailView(category: .hot, initialTracks: discovery.chartTracks[.hot] ?? [], showFullPlayer: $showFullPlayer)
-                } label: {
-                    quickChipLabel("热歌榜", icon: "flame.fill", tint: .orange)
-                }
-                NavigationLink {
-                    ChartDetailView(category: .soaring, initialTracks: discovery.chartTracks[.soaring] ?? [], showFullPlayer: $showFullPlayer)
-                } label: {
-                    quickChipLabel("飙升榜", icon: "chart.line.uptrend.xyaxis", tint: .purple)
-                }
-                NavigationLink {
-                    MixDetail(store: mixes, mix: .lossless, showFullPlayer: $showFullPlayer)
-                } label: {
-                    quickChipLabel("无损精选", icon: "hifispeaker.2.fill", tint: .blue)
-                }
-                NavigationLink {
-                    MixDetail(store: mixes, mix: .releases, showFullPlayer: $showFullPlayer)
-                } label: {
-                    quickChipLabel("新歌速递", icon: "sparkles", tint: .teal)
+            PureGlassContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    NavigationLink {
+                        MixDetail(store: mixes, mix: .daily, showFullPlayer: $showFullPlayer)
+                    } label: {
+                        quickChipLabel("每日推荐", icon: "calendar", tint: .pink)
+                    }
+                    NavigationLink {
+                        ChartDetailView(category: .hot, initialTracks: discovery.chartTracks[.hot] ?? [], showFullPlayer: $showFullPlayer)
+                    } label: {
+                        quickChipLabel("热歌榜", icon: "flame.fill", tint: .orange)
+                    }
+                    NavigationLink {
+                        ChartDetailView(category: .soaring, initialTracks: discovery.chartTracks[.soaring] ?? [], showFullPlayer: $showFullPlayer)
+                    } label: {
+                        quickChipLabel("飙升榜", icon: "chart.line.uptrend.xyaxis", tint: .purple)
+                    }
+                    NavigationLink {
+                        MixDetail(store: mixes, mix: .lossless, showFullPlayer: $showFullPlayer)
+                    } label: {
+                        quickChipLabel("无损精选", icon: "hifispeaker.2.fill", tint: .blue)
+                    }
+                    NavigationLink {
+                        MixDetail(store: mixes, mix: .releases, showFullPlayer: $showFullPlayer)
+                    } label: {
+                        quickChipLabel("新歌速递", icon: "sparkles", tint: .teal)
+                    }
                 }
             }
             .buttonStyle(.plain)
             .padding(.horizontal, 18)
+            .padding(.vertical, 2)
         }
     }
 
@@ -200,19 +205,26 @@ struct HomeView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.primary)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 13)
         .padding(.vertical, 8)
-        .background(
-            colorScheme == .dark ? Color.white.opacity(0.08) : Color(.secondarySystemGroupedBackground),
-            in: Capsule()
-        )
-        .overlay(Capsule().strokeBorder(AppTheme.subtleBorder(for: colorScheme), lineWidth: 0.5))
+        .pureGlassCapsule(interactive: true)
     }
 
     private var homeContent: some View {
         let currentFeatured = featured
         return ScrollView(showsIndicators: false) {
             LazyVStack(alignment: .leading, spacing: 20) {
+                if !typeSize.isAccessibilitySize {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(greetingText).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        Image(systemName: "waveform").foregroundStyle(.pink)
+                        Text("Sonir").font(.title3.bold())
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.top, 4)
+                }
+
                 quickAccessChips
 
                 RadioCard(showFullPlayer: $showFullPlayer, preview: currentFeatured.first)
@@ -258,11 +270,8 @@ struct HomeView: View {
                     Button { refreshID += 1 } label: {
                         Label("换一批", systemImage: "arrow.clockwise")
                             .font(.subheadline.weight(.medium))
-                            .padding(.horizontal, 12).frame(minHeight: 38)
-                            .background(
-                                colorScheme == .dark ? Color.white.opacity(0.08) : Color(.secondarySystemGroupedBackground),
-                                in: Capsule()
-                            )
+                            .padding(.horizontal, 14).frame(minHeight: 38)
+                            .pureGlassCapsule(interactive: true)
                     }
                     .buttonStyle(.plain).disabled(loadingPicks)
                 }
