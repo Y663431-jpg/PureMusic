@@ -1,0 +1,50 @@
+name: Publish Direct IPA Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Source Build Unsigned IPA workflow run ID
+        required: true
+        type: string
+      tag:
+        description: Release tag name (e.g. v3.3.2)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish-release:
+    name: Publish Direct IPA to GitHub Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download IPA Artifact from Build Run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist
+          gh run download "${{ inputs.run_id }}" \
+            -R "${{ github.repository }}" \
+            -n PureMusic-unsigned-ipa \
+            -D dist
+          ls -lh dist
+          cp dist/PureMusic-unsigned.ipa "dist/PureMusic-${{ inputs.tag }}-unsigned.ipa"
+
+      - name: Create or Update GitHub Release with Direct IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ inputs.tag }}"
+          IPA="dist/PureMusic-${TAG}-unsigned.ipa"
+          if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA" --clobber -R "${{ github.repository }}"
+          else
+            gh release create "$TAG" "$IPA" \
+              -R "${{ github.repository }}" \
+              --title "Sonir (PureMusic) iOS ${TAG}" \
+              --notes "直接下载未打包 zip 的原生 .ipa 文件（来源 Actions Run #${{ inputs.run_id }}）。"
+          fi

@@ -5,12 +5,17 @@ on:
     branches:
       - main
       - master
+    paths-ignore:
+      - ".github/workflows/publish-ipa-release.yml"
   workflow_dispatch:
     inputs:
       alternate_runner:
         description: Use macos-15-intel when macos-26-intel is busy
         type: boolean
         default: false
+
+permissions:
+  contents: write
 
 jobs:
   build-ipa:
@@ -87,3 +92,21 @@ jobs:
           name: PureMusic-unsigned-ipa
           path: PureMusic-unsigned.ipa
           retention-days: 30
+
+      - name: Publish Direct IPA to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep 'MARKETING_VERSION:' project.yml | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+          TAG="v${VERSION:-latest}"
+          IPA="PureMusic-${TAG}-unsigned.ipa"
+          cp PureMusic-unsigned.ipa "$IPA"
+          if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA" --clobber -R "${{ github.repository }}"
+          else
+            gh release create "$TAG" "$IPA" \
+              -R "${{ github.repository }}" \
+              --title "Sonir (PureMusic) iOS ${TAG}" \
+              --notes "直接下载原生 .ipa 文件（无需解压 zip）。"
+          fi
+
