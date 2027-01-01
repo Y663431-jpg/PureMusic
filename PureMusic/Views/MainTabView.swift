@@ -5,10 +5,11 @@ struct MainTabView: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @Namespace private var playerNamespace
     @State private var selectedTab: Int = 0
-    @State private var showFullPlayer: Bool = false
-    @State private var dismissDragProgress: CGFloat = 0
+    @State private var isPlayerExpanded: Bool = false
+    @State private var playerMounted: Bool = false
+    @State private var playerDragOffset: CGFloat = 0
+    @State private var unmountTask: Task<Void, Never>?
 
     init() {
         let appearance = UITabBarAppearance()
@@ -23,24 +24,55 @@ struct MainTabView: View {
         UITabBar.appearance().scrollEdgeAppearance = appearance
     }
 
+    private func setPlayerExpanded(_ expand: Bool) {
+        unmountTask?.cancel()
+        if expand {
+            guard player.currentTrack != nil else { return }
+            if !playerMounted {
+                playerDragOffset = 0
+                playerMounted = true
+            }
+            // 下一帧启动展开弹簧，保证首次挂载时从底部位置平滑上浮展开，杜绝跳变
+            Task { @MainActor in
+                withAnimation(reduceMotion ? nil : PlayerTransitionSpec.transitionSpring) {
+                    playerDragOffset = 0
+                    isPlayerExpanded = true
+                }
+            }
+        } else {
+            // 严禁在此处提前将 playerDragOffset 归零：让播放页直接从当前跟手拖到的位置顺滑向下缩进并淡出
+            withAnimation(reduceMotion ? nil : PlayerTransitionSpec.transitionSpring) {
+                isPlayerExpanded = false
+            }
+            unmountTask = Task { @MainActor in
+                if !reduceMotion {
+                    try? await Task.sleep(for: .milliseconds(460))
+                }
+                guard !Task.isCancelled, !isPlayerExpanded else { return }
+                playerMounted = false
+                playerDragOffset = 0
+            }
+        }
+    }
+
     private var animatedShowFullPlayer: Binding<Bool> {
         Binding(
-            get: { showFullPlayer },
+            get: { isPlayerExpanded },
             set: { newValue in
-                guard newValue != showFullPlayer else { return }
-                if newValue {
-                    dismissDragProgress = 0
-                }
-                withAnimation(reduceMotion ? nil : PlayerTransitionSpec.spring) {
-                    showFullPlayer = newValue
-                }
+                guard newValue != isPlayerExpanded else { return }
+                setPlayerExpanded(newValue)
             }
         )
     }
 
-    private var expandedFactor: CGFloat {
-        guard showFullPlayer else { return 0 }
-        return max(0, min(1, 1 - dismissDragProgress))
+    /// 连续下拉进度 progress ∈ [0, 1]
+    private var dragProgress: CGFloat {
+        min(max(playerDragOffset / 350, 0), 1)
+    }
+
+    /// 底层页面联动景深因子：全屏展开且未拖拽时为 1，随下拉进度实时恢复至 0
+    private var depthFactor: CGFloat {
+        isPlayerExpanded ? (1 - dragProgress) : 0
     }
 
     @ViewBuilder
@@ -86,56 +118,48 @@ struct MainTabView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            // 1. 原生系统 TabView：配合高不透明度深色背景与底部渐变遮罩，杜绝底层歌名透字发花
+            // 1. 底层主页与 TabView：打开播放页时缩至 0.94 + 圆角 24pt + 轻微暗遮罩，下拉时随 progress 实时还原至 1.0 / 0pt / 0
             nativeTabView
-                .scaleEffect(reduceMotion ? 1 : 1 - expandedFactor * 0.045)
-                .clipShape(RoundedRectangle(cornerRadius: expandedFactor * 28, style: .continuous))
+                .scaleEffect(reduceMotion ? 1 : 1 - depthFactor * 0.06, anchor: .center)
+                .clipShape(RoundedRectangle(cornerRadius: depthFactor * 24, style: .continuous))
                 .overlay {
-                    if expandedFactor > 0.001 {
-                        Color.black.opacity(Double(expandedFactor) * 0.36)
+                    if depthFactor > 0.001 {
+                        Color.black.opacity(Double(depthFactor) * 0.34)
                             .ignoresSafeArea()
                             .allowsHitTesting(false)
                     }
                 }
-                .allowsHitTesting(!showFullPlayer)
+                .allowsHitTesting(!isPlayerExpanded)
 
-            // 2. 悬浮液态玻璃 MiniPlayerBar（全局唯一实例，浮于原生液态玻璃 TabBar 之上，支持 matchedGeometryEffect 无缝展开）
-            if !showFullPlayer, player.currentTrack != nil {
-                MiniPlayerBar(namespace: playerNamespace) {
-                    dismissDragProgress = 0
-                    withAnimation(reduceMotion ? nil : PlayerTransitionSpec.spring) {
-                        showFullPlayer = true
-                    }
+            // 2. 底部悬浮迷你播放条：随全屏播放页展开/收起平滑淡出淡入
+            if player.currentTrack != nil {
+                MiniPlayerBar {
+                    setPlayerExpanded(true)
                 }
                 .padding(.bottom, 64)
                 .ignoresSafeArea(.keyboard, edges: .bottom)
+                .scaleEffect(isPlayerExpanded ? 0.96 : 1.0, anchor: .bottom)
+                .opacity(isPlayerExpanded ? 0 : 1)
+                .allowsHitTesting(!isPlayerExpanded)
                 .zIndex(5)
-                .transition(.opacity)
             }
 
-            // 3. 全屏播放页 Overlay（matchedGeometryEffect 无缝形变展开 + 跟手下拉收起）
-            if showFullPlayer {
+            // 3. 全屏播放页 Overlay：支持 1:1 全程跟手拖拽、中途反悔回弹、松手从当前 dragOffset 顺滑下沉收起
+            if playerMounted {
                 FullPlayerView(
-                    namespace: playerNamespace,
-                    dismissDragProgress: $dismissDragProgress,
+                    isExpanded: isPlayerExpanded,
+                    dragOffset: $playerDragOffset,
                     onDismiss: {
-                        withAnimation(reduceMotion ? nil : PlayerTransitionSpec.spring) {
-                            dismissDragProgress = 0
-                            showFullPlayer = false
-                        }
+                        setPlayerExpanded(false)
                     }
                 )
                 .zIndex(10)
-                .transition(.asymmetric(insertion: .identity, removal: .opacity))
             }
         }
         .background(Color.black.ignoresSafeArea())
         .onChange(of: player.currentTrack?.id) { _, newID in
-            if newID == nil && showFullPlayer {
-                withAnimation(reduceMotion ? nil : PlayerTransitionSpec.spring) {
-                    dismissDragProgress = 0
-                    showFullPlayer = false
-                }
+            if newID == nil && (isPlayerExpanded || playerMounted) {
+                setPlayerExpanded(false)
             }
         }
     }

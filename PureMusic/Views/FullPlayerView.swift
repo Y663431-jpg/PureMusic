@@ -19,8 +19,8 @@ enum PlayerMenuSurface: String, CaseIterable {
 }
 
 struct FullPlayerView: View {
-    let namespace: Namespace.ID
-    @Binding var dismissDragProgress: CGFloat
+    let isExpanded: Bool
+    @Binding var dragOffset: CGFloat
     let onDismiss: () -> Void
 
     @EnvironmentObject private var player: AudioPlayerManager
@@ -38,9 +38,9 @@ struct FullPlayerView: View {
     @State private var lyricsVisible = false
     @State private var auxBadgesVisible = true
     @State private var lyricsTransitionTask: Task<Void, Never>?
-    @State private var dragOffset: CGFloat = 0
     @State private var dragLockedAsVerticalDismiss: Bool? = nil
     @State private var isScrubbingProgress = false
+    @State private var lyricsAtTop = true
 
     private static let lyricsMorphSpring: Animation = .spring(response: 0.42, dampingFraction: 0.88)
 
@@ -59,54 +59,59 @@ struct FullPlayerView: View {
         lyricsTransitionTask?.cancel()
         showOptions = false
         dragLockedAsVerticalDismiss = nil
-        withAnimation(reduceMotion ? nil : PlayerTransitionSpec.spring) {
-            contentVisible = false
-            dragOffset = 0
-            dismissDragProgress = 0
-        }
+        // 严禁在此处归零 dragOffset：保持当前拖到的位置，交由 onDismiss() 直接从当前位置顺滑向下缩进并淡出
         onDismiss()
     }
 
-    private var dismissDragGesture: some Gesture {
-        DragGesture(minimumDistance: 14, coordinateSpace: .global)
+    private func makeDismissDragGesture(topDismissZoneMaxY: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 10, coordinateSpace: .global)
             .onChanged { value in
-                guard !isScrubbingProgress, !showOptions else { return }
+                // 严禁在 onChanged 里修改 isExpanded 或触发收起，仅 1:1 实时更新跟手偏移量
+                guard isExpanded, !isScrubbingProgress, !showOptions else { return }
+
+                let dx = abs(value.translation.width)
+                let dy = value.translation.height
+                let absDy = abs(dy)
+
                 if dragLockedAsVerticalDismiss == nil {
-                    let dx = abs(value.translation.width)
-                    let dy = value.translation.height
-                    if dy > 10 && dy > dx * 1.25 {
-                        dragLockedAsVerticalDismiss = true
-                    } else if dx > 10 || dy < -10 {
+                    if dx > absDy && dx > 6 {
                         dragLockedAsVerticalDismiss = false
+                    } else if absDy > dx && absDy > 6 {
+                        if showingLyrics {
+                            let startedInTopHeader = value.startLocation.y <= topDismissZoneMaxY
+                            // 歌词模式下：仅拖顶部抓手/标题头，或歌词列表已在顶部且向下拖时接管关闭手势
+                            dragLockedAsVerticalDismiss = startedInTopHeader || (lyricsAtTop && dy > 0)
+                        } else {
+                            dragLockedAsVerticalDismiss = true
+                        }
                     }
                 }
+
                 guard dragLockedAsVerticalDismiss == true else { return }
-                let clamped = max(0, value.translation.height)
-                dragOffset = clamped
-                dismissDragProgress = min(1, clamped / 320)
+                // 向下 1:1 全程跟手；向上加轻微橡皮筋阻力（0.15）
+                dragOffset = dy >= 0 ? dy : dy * 0.15
             }
             .onEnded { value in
                 let wasVertical = (dragLockedAsVerticalDismiss == true)
                 dragLockedAsVerticalDismiss = nil
-                guard wasVertical else { return }
-                let shouldDismiss = dragOffset > 120 || value.predictedEndTranslation.height > 260
+                guard wasVertical, isExpanded else { return }
+
+                // 仅在松手时综合「距离 > 140pt」或「惯性预测 > 280pt」决定收起或弹性回位，支持中途反悔
+                let shouldDismiss = dragOffset > 140 || (dragOffset > 20 && value.predictedEndTranslation.height > 280)
                 if shouldDismiss {
                     HapticManager.shared.impact(.light)
                     dismissPlayer()
                 } else {
-                    withAnimation(reduceMotion ? nil : PlayerTransitionSpec.spring) {
+                    withAnimation(reduceMotion ? nil : PlayerTransitionSpec.reboundSpring) {
                         dragOffset = 0
-                        dismissDragProgress = 0
                     }
                 }
             }
     }
 
     var body: some View {
-        let activeDrag = reduceMotion ? 0 : dragOffset
-        let dragFraction = min(1, max(0, activeDrag / 320))
-        let activeCornerRadius: CGFloat = dragFraction > 0.001 ? min(42, 16 + dragFraction * 26) : 0
-        let activeScale: CGFloat = 1 - dragFraction * 0.075
+        let rawOffset = reduceMotion ? 0 : dragOffset
+        let progress = min(max(rawOffset / 350, 0), 1)
 
         GeometryReader { geo in
             let topInset = geo.safeAreaInsets.top
@@ -117,13 +122,22 @@ struct FullPlayerView: View {
             let fullHeight = geo.size.height + topInset + bottomInset
             let compact = geo.size.height < 675
             let wide = geo.size.width > geo.size.height
+            let topDismissZoneMaxY = topInset + (compact ? 28 : 40) + 72
+
+            let collapsedOffsetY = max(260, fullHeight - 92)
+            let liveOffsetY: CGFloat = isExpanded ? rawOffset : collapsedOffsetY
+            let liveCornerRadius: CGFloat = isExpanded
+                ? (progress > 0.001 ? min(42, 16 + progress * 24) : 0)
+                : 40
+            let liveScale: CGFloat = isExpanded ? (1 - progress * 0.03) : 0.92
+            let liveOpacity: Double = isExpanded ? 1.0 : 0.0
 
             ZStack {
-                // 共享容器背景：由 MiniPlayerBar 无缝拉伸展开成全屏氛围背景
+                // 全屏流光氛围背景
                 ZStack {
                     Color.black
                     if let art {
-                        AlbumGlow(url: art, active: player.isPlaying && !showOptions && !reduceMotion && scenePhase == .active)
+                        AlbumGlow(url: art, active: isExpanded && player.isPlaying && !showOptions && !reduceMotion && scenePhase == .active)
                             .id(art)
                             .transition(.opacity)
                     }
@@ -135,30 +149,26 @@ struct FullPlayerView: View {
                 }
                 .clipped()
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.65), value: art)
-                .matchedGeometryEffect(
-                    id: PlayerTransitionSpec.containerID,
-                    in: namespace
-                )
 
                 VStack(spacing: 0) {
-                    Button { dismissPlayer() } label: {
-                        Capsule()
-                            .fill(.white.opacity(0.46))
-                            .frame(width: 38, height: 5)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: compact ? 28 : 40)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("收起播放器")
-                    .opacity(contentVisible ? 1 : 0)
-                    .animation(reduceMotion ? nil : PlayerTransitionSpec.spring, value: contentVisible)
-                    .gesture(dismissDragGesture)
+                    // 顶部抓手区：用 onTapGesture 替代 Button，避免点击控件吞掉下拉手势
+                    Capsule()
+                        .fill(.white.opacity(0.46))
+                        .frame(width: 38, height: 5)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: compact ? 28 : 40)
+                        .contentShape(Rectangle())
+                        .onTapGesture { dismissPlayer() }
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityLabel("收起播放器")
+                        .opacity(contentVisible ? 1 : 0)
+                        .animation(reduceMotion ? nil : PlayerTransitionSpec.transitionSpring, value: contentVisible)
 
                     if let error = player.errorMessage {
                         errorBanner(error)
                             .lineLimit(2)
                             .opacity(contentVisible ? 1 : 0)
-                            .animation(reduceMotion ? nil : PlayerTransitionSpec.spring, value: contentVisible)
+                            .animation(reduceMotion ? nil : PlayerTransitionSpec.transitionSpring, value: contentVisible)
                     }
 
                     if wide {
@@ -190,17 +200,19 @@ struct FullPlayerView: View {
                 .buttonStyle(.plain)
             }
             .frame(width: fullWidth, height: fullHeight)
-            .clipShape(RoundedRectangle(cornerRadius: activeCornerRadius, style: .continuous))
-            .shadow(color: .black.opacity(Double(dragFraction) * 0.45), radius: 24, y: 10)
-            .scaleEffect(activeScale, anchor: .center)
-            .offset(y: activeDrag)
+            .clipShape(RoundedRectangle(cornerRadius: liveCornerRadius, style: .continuous))
+            .shadow(color: .black.opacity(Double(isExpanded ? progress : 0.25) * 0.45), radius: 24, y: 10)
+            .scaleEffect(reduceMotion ? 1 : liveScale, anchor: .bottom)
+            .offset(y: liveOffsetY)
+            .opacity(liveOpacity)
             .position(
                 x: (geo.size.width + trailingInset - leadingInset) / 2,
                 y: (geo.size.height + bottomInset - topInset) / 2
             )
-            .gesture(showingLyrics ? nil : dismissDragGesture)
+            .allowsHitTesting(isExpanded)
+            .simultaneousGesture(makeDismissDragGesture(topDismissZoneMaxY: topDismissZoneMaxY))
         }
-        .accessibilityHidden(showOptions)
+        .accessibilityHidden(showOptions || !isExpanded)
         .overlayPreferenceValue(OptionsAnchor.self) { anchor in
             if showOptions, let track = player.currentTrack {
                 GeometryReader { geo in
@@ -238,12 +250,18 @@ struct FullPlayerView: View {
             }
         }
         .onAppear {
+            contentVisible = isExpanded
+        }
+        .onChange(of: isExpanded) { _, expanded in
             if reduceMotion {
-                contentVisible = true
+                contentVisible = expanded
             } else {
-                withAnimation(PlayerTransitionSpec.spring) {
-                    contentVisible = true
+                withAnimation(PlayerTransitionSpec.transitionSpring) {
+                    contentVisible = expanded
                 }
+            }
+            if !expanded {
+                showOptions = false
             }
         }
         .onChange(of: player.currentTrack?.id) { _, _ in
@@ -258,7 +276,6 @@ struct FullPlayerView: View {
         .onDisappear {
             lyricsTransitionTask?.cancel()
             player.cancelManualSeek()
-            dismissDragProgress = 0
         }
         .sheet(isPresented: $showQueueSheet) {
             PlaybackQueueSheet()
@@ -399,7 +416,7 @@ struct FullPlayerView: View {
 
             ZStack(alignment: .topLeading) {
                 // 层级 1（底层）：常驻保活歌词视图，隐藏时后台静默对齐当前句，切出时 0.14s 快速退场不透字
-                SyncedLyrics(isVisible: showingLyrics)
+                SyncedLyrics(isVisible: showingLyrics, isAtTop: $lyricsAtTop)
                     .id(player.currentTrack?.id)
                     .frame(width: width, height: lyricsHeight)
                     .clipped()
@@ -424,21 +441,16 @@ struct FullPlayerView: View {
                     .padding(.leading, headerLeading)
                     .padding(.top, headerY)
                     .zIndex(3)
-                    .gesture(showingLyrics ? dismissDragGesture : nil)
 
-                // 层级 4（顶层）：唯一封面实例，严格在 Safe Area 内 1:1 比例缩放位移，zIndex 最高
-                Button(action: toggleLyrics) {
-                    singleCover(side: coverSide, corner: coverCorner, applyPlaybackScale: !showingLyrics)
-                }
-                .accessibilityLabel(showingLyrics ? "显示封面" : "显示歌词")
-                .matchedGeometryEffect(
-                    id: PlayerTransitionSpec.artworkID,
-                    in: namespace,
-                    properties: .frame
-                )
-                .padding(.leading, coverX)
-                .padding(.top, coverY)
-                .zIndex(4)
+                // 层级 4（顶层）：唯一封面实例，用 onTapGesture 替代 Button，保证在封面上起手下拉可 1:1 跟手不吞手势
+                singleCover(side: coverSide, corner: coverCorner, applyPlaybackScale: !showingLyrics)
+                    .contentShape(RoundedRectangle(cornerRadius: coverCorner, style: .continuous))
+                    .onTapGesture { toggleLyrics() }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityLabel(showingLyrics ? "显示封面" : "显示歌词")
+                    .padding(.leading, coverX)
+                    .padding(.top, coverY)
+                    .zIndex(4)
             }
             .frame(width: width, height: height, alignment: .topLeading)
         }
@@ -449,7 +461,7 @@ struct FullPlayerView: View {
             let size = proxy.size
             let side = max(120, min(size.width, size.height - 12))
             ZStack {
-                SyncedLyrics(isVisible: showingLyrics)
+                SyncedLyrics(isVisible: showingLyrics, isAtTop: $lyricsAtTop)
                     .id(player.currentTrack?.id)
                     .frame(width: size.width, height: size.height)
                     .clipped()
@@ -458,19 +470,15 @@ struct FullPlayerView: View {
                     .accessibilityHidden(!showingLyrics)
                     .zIndex(1)
 
-                Button(action: toggleLyrics) {
-                    singleCover(side: side, corner: 16, applyPlaybackScale: !showingLyrics)
-                }
-                .accessibilityLabel("显示歌词")
-                .matchedGeometryEffect(
-                    id: PlayerTransitionSpec.artworkID,
-                    in: namespace,
-                    properties: .frame
-                )
-                .opacity(showingLyrics ? 0 : 1)
-                .allowsHitTesting(!showingLyrics)
-                .accessibilityHidden(showingLyrics)
-                .zIndex(4)
+                singleCover(side: side, corner: 16, applyPlaybackScale: !showingLyrics)
+                    .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .onTapGesture { toggleLyrics() }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityLabel("显示歌词")
+                    .opacity(showingLyrics ? 0 : 1)
+                    .allowsHitTesting(!showingLyrics)
+                    .accessibilityHidden(showingLyrics)
+                    .zIndex(4)
             }
             .frame(width: size.width, height: size.height)
         }
@@ -490,7 +498,7 @@ struct FullPlayerView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .opacity(contentVisible ? 1 : 0)
             .offset(y: (contentVisible || reduceMotion) ? 0 : 12)
-            .animation(reduceMotion ? nil : PlayerTransitionSpec.spring, value: contentVisible)
+            .animation(reduceMotion ? nil : PlayerTransitionSpec.transitionSpring, value: contentVisible)
 
             if let track = player.currentTrack {
                 PureGlassContainer(spacing: 8) {
@@ -517,7 +525,7 @@ struct FullPlayerView: View {
                     }
                 }
                 .opacity(contentVisible ? 1 : 0)
-                .animation(reduceMotion ? nil : PlayerTransitionSpec.spring, value: contentVisible)
+                .animation(reduceMotion ? nil : PlayerTransitionSpec.transitionSpring, value: contentVisible)
             }
         }
     }
@@ -529,7 +537,7 @@ struct FullPlayerView: View {
                 showQualitySheet = true
             }
             .offset(y: (contentVisible || reduceMotion) ? 0 : 14)
-            .animation(reduceMotion ? nil : PlayerTransitionSpec.spring, value: contentVisible)
+            .animation(reduceMotion ? nil : PlayerTransitionSpec.transitionSpring, value: contentVisible)
 
             if player.roaming {
                 HStack {
@@ -542,7 +550,7 @@ struct FullPlayerView: View {
                 .font(.footnote)
                 .foregroundStyle(.white.opacity(0.8))
                 .offset(y: (contentVisible || reduceMotion) ? 0 : 14)
-                .animation(reduceMotion ? nil : PlayerTransitionSpec.spring, value: contentVisible)
+                .animation(reduceMotion ? nil : PlayerTransitionSpec.transitionSpring, value: contentVisible)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -601,7 +609,7 @@ struct FullPlayerView: View {
         .fixedSize(horizontal: false, vertical: true)
         .opacity(contentVisible ? 1 : 0)
         .offset(y: (contentVisible || reduceMotion) ? 0 : 18)
-        .animation(reduceMotion ? nil : PlayerTransitionSpec.spring, value: contentVisible)
+        .animation(reduceMotion ? nil : PlayerTransitionSpec.transitionSpring, value: contentVisible)
     }
 
     private func transport(_ symbol: String, _ title: String, action: @escaping () -> Void) -> some View {
@@ -1285,8 +1293,16 @@ private struct FullPlayerProgressBar: View {
     }
 }
 
+private struct LyricsTopOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
 private struct SyncedLyrics: View {
     let isVisible: Bool
+    @Binding var isAtTop: Bool
 
     @EnvironmentObject private var player: AudioPlayerManager
     @ObservedObject private var clock = PlaybackClock.shared
@@ -1302,16 +1318,38 @@ private struct SyncedLyrics: View {
             if player.isFetchingLyrics {
                 ProgressView("正在匹配歌词…").tint(.white)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .onAppear { isAtTop = true }
             } else if !player.lyrics.isEmpty {
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 0) {
-                            ForEach(player.lyrics.indices, id: \.self) { i in
-                                lyric(player.lyrics[i], index: i, width: geo.size.width)
+                            // 顶部位置探测器：minY >= -8 表示歌词列表位于顶部
+                            Color.clear
+                                .frame(height: 1)
+                                .background(
+                                    GeometryReader { topGeo in
+                                        Color.clear.preference(
+                                            key: LyricsTopOffsetKey.self,
+                                            value: topGeo.frame(in: .named("LyricsScrollSpace")).minY
+                                        )
+                                    }
+                                )
+
+                            VStack(alignment: .leading, spacing: 0) {
+                                ForEach(player.lyrics.indices, id: \.self) { i in
+                                    lyric(player.lyrics[i], index: i, width: geo.size.width)
+                                }
                             }
+                            .padding(.top, height * 0.32)
+                            .padding(.bottom, height * 0.68)
                         }
-                        .padding(.top, height * 0.32)
-                        .padding(.bottom, height * 0.68)
+                    }
+                    .coordinateSpace(name: "LyricsScrollSpace")
+                    .onPreferenceChange(LyricsTopOffsetKey.self) { minY in
+                        let atTop = minY >= -8
+                        if isAtTop != atTop {
+                            isAtTop = atTop
+                        }
                     }
                     .mask(LinearGradient(stops: [
                         .init(color: .clear, location: 0), .init(color: .black, location: 0.1),
@@ -1378,8 +1416,10 @@ private struct SyncedLyrics: View {
                 }
             } else if let plain = player.plainLyrics, !plain.isEmpty {
                 ScrollView { Text(plain).font(.title2.bold()).lineSpacing(10).frame(maxWidth: .infinity, alignment: .leading) }
+                    .onAppear { isAtTop = true }
             } else {
                 ContentUnavailableView("暂无歌词", systemImage: "quote.bubble")
+                    .onAppear { isAtTop = true }
             }
         }
     }

@@ -1,15 +1,15 @@
 import SwiftUI
 
 enum PlayerTransitionSpec {
-    static let spring: Animation = .spring(response: 0.42, dampingFraction: 0.86)
-    static let artworkID = "artwork"
-    static let containerID = "container"
+    /// 展开与松手收起全屏播放页统一使用的高阻尼无过冲弹簧
+    static let transitionSpring: Animation = .spring(response: 0.38, dampingFraction: 0.88)
+    /// 下拉未达阈值松手回弹全屏的高阻尼弹簧
+    static let reboundSpring: Animation = .spring(response: 0.35, dampingFraction: 0.86)
 }
 
 struct MiniPlayerBar: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @Environment(\.colorScheme) private var colorScheme
-    let namespace: Namespace.ID
     let onExpand: () -> Void
 
     var body: some View {
@@ -30,11 +30,6 @@ struct MiniPlayerBar: View {
                         HStack(spacing: 10) {
                             ArtworkView(url: track.coverURL, cornerRadius: 10, decodePixelSize: 160)
                                 .frame(width: 42, height: 42)
-                                .matchedGeometryEffect(
-                                    id: PlayerTransitionSpec.artworkID,
-                                    in: namespace,
-                                    properties: .frame
-                                )
 
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(track.title)
@@ -123,10 +118,6 @@ struct MiniPlayerBar: View {
             }
             .overlay(Capsule().strokeBorder(borderColor, lineWidth: 0.6))
             .shadow(color: .black.opacity(colorScheme == .dark ? 0.42 : 0.14), radius: 14, y: 6)
-            .matchedGeometryEffect(
-                id: PlayerTransitionSpec.containerID,
-                in: namespace
-            )
             .padding(.horizontal, 14)
         }
     }
