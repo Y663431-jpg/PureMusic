@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum AppAppearanceMode: String, CaseIterable, Identifiable {
     case oledBlack
@@ -154,7 +155,7 @@ struct PureGlassContainer<Content: View>: View {
     }
 }
 
-/// Apple Music 风格顶部封面高斯模糊氛围渐变背景（告别纯黑死板底色）
+/// Apple Music 风格顶部封面高斯模糊氛围渐变背景（无缝延伸覆盖状态栏与灵动岛，无纯黑硬切线）
 struct PlaylistAmbientBackdrop: View {
     let coverURL: URL?
     var fallbackURLs: [URL] = []
@@ -164,10 +165,11 @@ struct PlaylistAmbientBackdrop: View {
 
     var body: some View {
         let base = AppTheme.detailBackground(for: colorScheme)
-        ZStack(alignment: .top) {
-            base.ignoresSafeArea()
+        GeometryReader { geo in
+            let headerHeight: CGFloat = 480
+            ZStack(alignment: .top) {
+                base
 
-            GeometryReader { geo in
                 ZStack {
                     if let coverURL {
                         ArtworkView(
@@ -175,12 +177,12 @@ struct PlaylistAmbientBackdrop: View {
                             cornerRadius: 0,
                             fallbackURLs: fallbackURLs,
                             decodePixelSize: 320,
-                            fixedSize: CGSize(width: max(1, geo.size.width), height: 420)
+                            fixedSize: CGSize(width: max(1, geo.size.width), height: headerHeight)
                         )
-                        .scaleEffect(1.35)
+                        .scaleEffect(1.38)
                         .blur(radius: 62, opaque: false)
                         .saturation(1.35)
-                        .opacity(colorScheme == .dark ? 0.42 : 0.28)
+                        .opacity(colorScheme == .dark ? 0.44 : 0.28)
                     } else if let tintColors, !tintColors.isEmpty {
                         LinearGradient(
                             colors: tintColors,
@@ -188,25 +190,25 @@ struct PlaylistAmbientBackdrop: View {
                             endPoint: .bottomTrailing
                         )
                         .blur(radius: 56, opaque: false)
-                        .opacity(colorScheme == .dark ? 0.42 : 0.25)
+                        .opacity(colorScheme == .dark ? 0.44 : 0.26)
                     }
 
                     LinearGradient(
                         stops: [
-                            .init(color: base.opacity(0.18), location: 0.0),
-                            .init(color: base.opacity(0.58), location: 0.56),
+                            .init(color: base.opacity(0.14), location: 0.0),
+                            .init(color: base.opacity(0.54), location: 0.54),
                             .init(color: base, location: 1.0)
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
                 }
-                .frame(width: geo.size.width, height: 440)
+                .frame(width: geo.size.width, height: headerHeight)
                 .clipped()
             }
-            .frame(height: 440)
-            .ignoresSafeArea(edges: .top)
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
         }
+        .ignoresSafeArea()
         .allowsHitTesting(false)
     }
 }
@@ -254,7 +256,101 @@ struct PlaylistActionButtons: View {
     }
 }
 
-/// 顶部导航栏右上角轻量级圆形半透明图标按钮（iOS 26/27 使用原生液态玻璃圆钮，旧版使用 34×34pt 半透明圆底）
+/// 隐藏系统大导航栏后保持左侧边缘右滑返回手势生效
+private struct InteractivePopEnabler: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ uiViewController: Controller, context: Context) {}
+
+    final class Controller: UIViewController {
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            navigationController?.interactivePopGestureRecognizer?.delegate = nil
+            navigationController?.interactivePopGestureRecognizer?.isEnabled = true
+        }
+    }
+}
+
+/// 歌单详情页顶部精致浮层导航栏（左 36×36 返回圆钮 + 右可选 36pt 高度紧凑胶囊操作组，图标 16pt semibold）
+struct PlaylistTopBar<Trailing: View>: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    let trailing: Trailing
+
+    init(@ViewBuilder trailing: () -> Trailing) {
+        self.trailing = trailing()
+    }
+
+    var body: some View {
+        let surfaceFill = colorScheme == .dark ? Color(white: 0.14).opacity(0.76) : Color(.systemBackground).opacity(0.78)
+        let borderColor = colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.08)
+
+        HStack {
+            Button {
+                HapticManager.shared.selection()
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Color.primary)
+                    .frame(width: 36, height: 36)
+                    .background {
+                        ZStack {
+                            Circle().fill(.ultraThinMaterial)
+                            Circle().fill(surfaceFill)
+                        }
+                    }
+                    .overlay(Circle().strokeBorder(borderColor, lineWidth: 0.5))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("返回")
+
+            Spacer()
+
+            trailing
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 6)
+        .background(InteractivePopEnabler().frame(width: 0, height: 0))
+    }
+}
+
+extension PlaylistTopBar where Trailing == EmptyView {
+    init() {
+        self.trailing = EmptyView()
+    }
+}
+
+/// 顶部右侧 36pt 高度精致胶囊操作组（如「+」收藏与「↓」缓存）
+struct PlaylistTopCapsuleGroup<Content: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        let surfaceFill = colorScheme == .dark ? Color(white: 0.14).opacity(0.76) : Color(.systemBackground).opacity(0.78)
+        let borderColor = colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.08)
+
+        HStack(spacing: 4) {
+            content
+        }
+        .padding(.horizontal, 5)
+        .frame(height: 36)
+        .background {
+            ZStack {
+                Capsule().fill(.ultraThinMaterial)
+                Capsule().fill(surfaceFill)
+            }
+        }
+        .overlay(Capsule().strokeBorder(borderColor, lineWidth: 0.5))
+    }
+}
+
+/// 顶部胶囊内单个 16pt semibold 精致图标按钮
 struct NavBarCircleButton: View {
     let systemImage: String
     var isActive: Bool = false
@@ -262,77 +358,55 @@ struct NavBarCircleButton: View {
     var accessibilityLabel: String
     let action: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
         Button(action: action) {
-            iconContent
-        }
-        .accessibilityLabel(accessibilityLabel)
-    }
-
-    @ViewBuilder
-    private var iconContent: some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
             Group {
                 if isLoading {
                     ProgressView()
-                        .scaleEffect(0.75)
+                        .scaleEffect(0.72)
+                        .tint(.primary)
                 } else {
                     Image(systemName: systemImage)
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(isActive ? AppTheme.appleMusicRed : Color.primary)
                 }
             }
-        } else {
-            legacyCircleIcon
+            .frame(width: 34, height: 34)
+            .contentShape(Circle())
         }
-        #else
-        legacyCircleIcon
-        #endif
-    }
-
-    private var legacyCircleIcon: some View {
-        Group {
-            if isLoading {
-                ProgressView()
-                    .scaleEffect(0.72)
-                    .tint(.primary)
-            } else {
-                Image(systemName: systemImage)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(isActive ? AppTheme.appleMusicRed : Color.primary)
-            }
-        }
-        .frame(width: 34, height: 34)
-        .background {
-            if colorScheme == .dark {
-                Circle().fill(Color.white.opacity(0.12))
-            } else {
-                Circle().fill(.ultraThinMaterial)
-            }
-        }
-        .contentShape(Circle())
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
     }
 }
 
-/// 屏幕底部极柔和渐隐遮罩，避免底部 TabBar 生硬切裁最后一行歌曲
+/// 屏幕底部柔和渐隐遮罩：覆盖迷你播放条与底部 TabBar 区域及两者缝隙，避免歌曲列表露头或透字发花
 struct BottomScrollFadeMask: View {
+    var hasMiniPlayer: Bool = false
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let base = AppTheme.detailBackground(for: colorScheme)
+        let bottomColor = colorScheme == .dark ? Color.black : Color(.systemBackground)
+        let maskHeight: CGFloat = hasMiniPlayer ? 188 : 118
+
         LinearGradient(
-            stops: [
-                .init(color: base.opacity(0), location: 0),
-                .init(color: base.opacity(0.65), location: 0.55),
-                .init(color: base.opacity(0.92), location: 1.0)
-            ],
+            stops: hasMiniPlayer
+                ? [
+                    .init(color: bottomColor.opacity(0.0), location: 0.0),
+                    .init(color: bottomColor.opacity(0.68), location: 0.36),
+                    .init(color: bottomColor.opacity(0.95), location: 0.62),
+                    .init(color: bottomColor, location: 0.80),
+                    .init(color: bottomColor, location: 1.0)
+                ]
+                : [
+                    .init(color: bottomColor.opacity(0.0), location: 0.0),
+                    .init(color: bottomColor.opacity(0.78), location: 0.50),
+                    .init(color: bottomColor, location: 0.82),
+                    .init(color: bottomColor, location: 1.0)
+                ],
             startPoint: .top,
             endPoint: .bottom
         )
-        .frame(height: 84)
+        .frame(height: maskHeight)
         .ignoresSafeArea(edges: .bottom)
         .allowsHitTesting(false)
     }

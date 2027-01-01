@@ -375,7 +375,7 @@ struct CollectionDetailView: View {
                             fixedSize: CGSize(width: 216, height: 216)
                         )
                         .shadow(color: .black.opacity(0.45), radius: 20, x: 0, y: 12)
-                        .padding(.top, 14)
+                        .padding(.top, 24)
 
                         VStack(spacing: 5) {
                             Text(title)
@@ -454,14 +454,13 @@ struct CollectionDetailView: View {
                         }
                     }
                 }
-                .padding(.bottom, 112)
+                .padding(.bottom, 118)
             }
-
-            BottomScrollFadeMask()
         }
-        .navigationTitle("")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            PlaylistTopBar()
+        }
+        .toolbar(.hidden, for: .navigationBar)
         .withMiniPlayerBar(showFullPlayer: $showFullPlayer)
         .sheet(item: $trackForPlaylist) { track in
             AddToPlaylistSheet(track: track)

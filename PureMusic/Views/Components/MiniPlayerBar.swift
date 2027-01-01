@@ -8,11 +8,19 @@ enum PlayerTransitionSpec {
 
 struct MiniPlayerBar: View {
     @EnvironmentObject private var player: AudioPlayerManager
+    @Environment(\.colorScheme) private var colorScheme
     let namespace: Namespace.ID
     let onExpand: () -> Void
 
     var body: some View {
         if let track = player.currentTrack {
+            let backingColor = colorScheme == .dark
+                ? Color(white: 0.12).opacity(0.92)
+                : Color(.systemBackground).opacity(0.92)
+            let borderColor = colorScheme == .dark
+                ? Color.white.opacity(0.14)
+                : Color.black.opacity(0.08)
+
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
                     Button {
@@ -106,8 +114,15 @@ struct MiniPlayerBar: View {
                     .padding(.horizontal, 22)
                     .padding(.bottom, 5)
             }
-            // 直接应用原生 iOS 26/27 液态玻璃（外层不套 clipShape，不嵌套双层 GlassEffectContainer，完整保留折射与边缘高光）
-            .pureGlassCapsule(tint: nil, interactive: true)
+            // 高不透明度深色实底 + 薄磨砂材质，杜绝下方歌曲文字穿透干扰阅读
+            .background {
+                ZStack {
+                    Capsule().fill(.ultraThinMaterial)
+                    Capsule().fill(backingColor)
+                }
+            }
+            .overlay(Capsule().strokeBorder(borderColor, lineWidth: 0.6))
+            .shadow(color: .black.opacity(colorScheme == .dark ? 0.42 : 0.14), radius: 14, y: 6)
             .matchedGeometryEffect(
                 id: PlayerTransitionSpec.containerID,
                 in: namespace
@@ -127,14 +142,14 @@ private struct MiniPlayerProgressLine: View {
                 Capsule()
                     .fill(Color.primary.opacity(0.12))
                 Capsule()
-                    .fill(Color.accentColor)
+                    .fill(AppTheme.appleMusicRed)
                     .frame(width: proxy.size.width * ratio)
             }
         }
     }
 }
 
-/// 为子页面底部预留悬浮 MiniPlayerBar 的安全滚动空间（原生 TabView 已自带 TabBar 安全区）。
+/// 为子页面底部预留悬浮 MiniPlayerBar 的安全滚动空间，并叠加透明到纯黑的柔和渐变遮罩，避免底栏透字或缝隙露头。
 struct MiniPlayerInsetModifier: ViewModifier {
     @EnvironmentObject private var player: AudioPlayerManager
     @Binding var showFullPlayer: Bool
@@ -145,6 +160,9 @@ struct MiniPlayerInsetModifier: ViewModifier {
                 Color.clear
                     .frame(height: player.currentTrack != nil ? 76 : 0)
                     .allowsHitTesting(false)
+            }
+            .overlay(alignment: .bottom) {
+                BottomScrollFadeMask(hasMiniPlayer: player.currentTrack != nil)
             }
     }
 }

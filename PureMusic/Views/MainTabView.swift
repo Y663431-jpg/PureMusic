@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct MainTabView: View {
     @EnvironmentObject private var player: AudioPlayerManager
@@ -8,6 +9,19 @@ struct MainTabView: View {
     @State private var selectedTab: Int = 0
     @State private var showFullPlayer: Bool = false
     @State private var dismissDragProgress: CGFloat = 0
+
+    init() {
+        let appearance = UITabBarAppearance()
+        appearance.configureWithDefaultBackground()
+        appearance.backgroundEffect = UIBlurEffect(style: .systemUltraThinMaterial)
+        appearance.backgroundColor = UIColor { trait in
+            trait.userInterfaceStyle == .dark
+                ? UIColor(white: 0.12, alpha: 0.92)
+                : UIColor.systemBackground.withAlphaComponent(0.92)
+        }
+        UITabBar.appearance().standardAppearance = appearance
+        UITabBar.appearance().scrollEdgeAppearance = appearance
+    }
 
     private var animatedShowFullPlayer: Binding<Bool> {
         Binding(
@@ -45,6 +59,7 @@ struct MainTabView: View {
                     SettingsView(showFullPlayer: animatedShowFullPlayer)
                 }
             }
+            .tint(AppTheme.appleMusicRed)
         } else {
             TabView(selection: $selectedTab) {
                 HomeView(showFullPlayer: animatedShowFullPlayer)
@@ -65,12 +80,13 @@ struct MainTabView: View {
                     }
                     .tag(2)
             }
+            .tint(AppTheme.appleMusicRed)
         }
     }
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            // 1. 原生系统 TabView：在 iOS 26 / iOS 27 自动呈现真正的原生悬浮液态玻璃 TabBar 与光学折射透镜
+            // 1. 原生系统 TabView：配合高不透明度深色背景与底部渐变遮罩，杜绝底层歌名透字发花
             nativeTabView
                 .scaleEffect(reduceMotion ? 1 : 1 - expandedFactor * 0.045)
                 .clipShape(RoundedRectangle(cornerRadius: expandedFactor * 28, style: .continuous))

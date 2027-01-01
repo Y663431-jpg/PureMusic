@@ -274,7 +274,7 @@ struct MixDetail: View {
                         MixCover(tracks: songs, daily: mix == .daily, cornerRadius: 14, decodePixelSize: 520)
                             .frame(width: 216, height: 216)
                             .shadow(color: .black.opacity(0.45), radius: 20, x: 0, y: 12)
-                            .padding(.top, 14)
+                            .padding(.top, 24)
 
                         VStack(spacing: 5) {
                             Text(mix.info.title)
@@ -334,42 +334,37 @@ struct MixDetail: View {
                         }
                     }
                 }
-                .padding(.bottom, 112)
+                .padding(.bottom, 118)
             }
-
-            BottomScrollFadeMask()
         }
-        .navigationTitle("")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
-        .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbar {
-            if !songs.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
-                    NavBarCircleButton(
-                        systemImage: saved ? "checkmark" : "plus",
-                        isActive: saved,
-                        accessibilityLabel: saved ? "已存入音乐库" : "收藏歌单"
-                    ) {
-                        HapticManager.shared.notification(.success)
-                        library.saveMix(name: savedName, tracks: songs)
-                        saved = true
-                    }
-                    .disabled(saved)
-                }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            PlaylistTopBar {
+                if !songs.isEmpty {
+                    PlaylistTopCapsuleGroup {
+                        NavBarCircleButton(
+                            systemImage: saved ? "checkmark" : "plus",
+                            isActive: saved,
+                            accessibilityLabel: saved ? "已存入音乐库" : "收藏歌单"
+                        ) {
+                            HapticManager.shared.notification(.success)
+                            library.saveMix(name: savedName, tracks: songs)
+                            saved = true
+                        }
+                        .disabled(saved)
 
-                ToolbarItem(placement: .topBarTrailing) {
-                    NavBarCircleButton(
-                        systemImage: "arrow.down",
-                        isLoading: store.caching,
-                        accessibilityLabel: "缓存歌单"
-                    ) {
-                        confirmCache = true
+                        NavBarCircleButton(
+                            systemImage: "arrow.down",
+                            isLoading: store.caching,
+                            accessibilityLabel: "缓存歌单"
+                        ) {
+                            confirmCache = true
+                        }
+                        .disabled(store.caching)
                     }
-                    .disabled(store.caching)
                 }
             }
         }
+        .toolbar(.hidden, for: .navigationBar)
         .withMiniPlayerBar(showFullPlayer: $showFullPlayer)
         .sheet(item: $selected) { AddToPlaylistSheet(track: $0).presentationDetents([.medium, .large]) }
         .task(id: store.day) { saved = false; store.load(mix) }

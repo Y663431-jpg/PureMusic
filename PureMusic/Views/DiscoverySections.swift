@@ -446,7 +446,7 @@ struct ChartDetailView: View {
                         }
                         .frame(width: 216, height: 216)
                         .shadow(color: .black.opacity(0.45), radius: 20, x: 0, y: 12)
-                        .padding(.top, 14)
+                        .padding(.top, 24)
 
                         VStack(spacing: 5) {
                             Text(category.title)
@@ -503,15 +503,13 @@ struct ChartDetailView: View {
                         }
                     }
                 }
-                .padding(.bottom, 112)
+                .padding(.bottom, 118)
             }
-
-            BottomScrollFadeMask()
         }
-        .navigationTitle("")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            PlaylistTopBar()
+        }
+        .toolbar(.hidden, for: .navigationBar)
         .withMiniPlayerBar(showFullPlayer: $showFullPlayer)
         .sheet(item: $selectedForPlaylist) {
             AddToPlaylistSheet(track: $0).presentationDetents([.medium, .large])
@@ -561,7 +559,7 @@ struct ArtistTracksDetailView: View {
                             fixedSize: CGSize(width: 212, height: 212)
                         )
                         .shadow(color: .black.opacity(0.45), radius: 20, x: 0, y: 12)
-                        .padding(.top, 14)
+                        .padding(.top, 24)
 
                         VStack(spacing: 5) {
                             Text(artist)
@@ -621,15 +619,13 @@ struct ArtistTracksDetailView: View {
                         }
                     }
                 }
-                .padding(.bottom, 112)
+                .padding(.bottom, 118)
             }
-
-            BottomScrollFadeMask()
         }
-        .navigationTitle("")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            PlaylistTopBar()
+        }
+        .toolbar(.hidden, for: .navigationBar)
         .withMiniPlayerBar(showFullPlayer: $showFullPlayer)
         .sheet(item: $selectedForPlaylist) {
             AddToPlaylistSheet(track: $0).presentationDetents([.medium, .large])
@@ -692,7 +688,7 @@ struct MoodDetailView: View {
                         .frame(width: 216, height: 216)
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .shadow(color: .black.opacity(0.45), radius: 20, x: 0, y: 12)
-                        .padding(.top, 14)
+                        .padding(.top, 24)
 
                         VStack(spacing: 5) {
                             Text(mood.title)
@@ -747,15 +743,13 @@ struct MoodDetailView: View {
                         }
                     }
                 }
-                .padding(.bottom, 112)
+                .padding(.bottom, 118)
             }
-
-            BottomScrollFadeMask()
         }
-        .navigationTitle("")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            PlaylistTopBar()
+        }
+        .toolbar(.hidden, for: .navigationBar)
         .withMiniPlayerBar(showFullPlayer: $showFullPlayer)
         .sheet(item: $selectedForPlaylist) {
             AddToPlaylistSheet(track: $0).presentationDetents([.medium, .large])
