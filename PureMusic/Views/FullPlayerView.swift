@@ -280,6 +280,15 @@ struct FullPlayerView: View {
         .sheet(isPresented: $showQueueSheet) {
             PlaybackQueueSheet()
                 .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.hidden)
+                .presentationCornerRadius(28)
+                .presentationBackground {
+                    ZStack {
+                        Rectangle().fill(.ultraThinMaterial)
+                        Color(white: 0.08).opacity(0.78)
+                    }
+                }
+                .preferredColorScheme(.dark)
         }
         .sheet(isPresented: $showAddToPlaylist) {
             if let track = player.currentTrack {
@@ -1593,66 +1602,286 @@ private struct QualitySelectorSheet: View {
 
 private struct PlaybackQueueSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var player: AudioPlayerManager
 
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                AppTheme.canvasBackground(for: colorScheme).ignoresSafeArea()
+    private var currentQueueIndex: Int? {
+        guard let currentID = player.currentTrack?.id else { return nil }
+        return player.queue.firstIndex(where: { $0.id == currentID })
+    }
 
-                if player.queue.isEmpty {
-                    ContentUnavailableView("播放队列为空", systemImage: "music.note.list")
-                } else {
-                    List {
-                        ForEach(Array(player.queue.enumerated()), id: \.element.id) { index, track in
-                            let isCurrent = player.currentTrack?.id == track.id
-                            Button {
-                                player.playQueue(player.queue, startAt: index, keepingRadio: true)
-                            } label: {
-                                HStack(spacing: 12) {
-                                    ArtworkView(url: track.coverURL, cornerRadius: 8)
-                                        .frame(width: 42, height: 42)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(track.title)
-                                            .font(.subheadline.weight(isCurrent ? .bold : .regular))
-                                            .foregroundStyle(isCurrent ? Color.accentColor : .primary)
-                                            .lineLimit(1)
-                                        Text(track.artist)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer()
-                                    if isCurrent {
-                                        Image(systemName: "waveform")
-                                            .foregroundStyle(Color.accentColor)
-                                    }
-                                }
-                            }
-                            .listRowBackground(colorScheme == .dark ? Color.white.opacity(0.05) : Color(.secondarySystemGroupedBackground))
-                        }
-                        .onDelete { offsets in
-                            player.removeFromQueue(at: offsets)
-                        }
-                    }
-                    .scrollContentBackground(.hidden)
-                }
-            }
-            .navigationTitle("播放队列 (\(player.queue.count))")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+    var body: some View {
+        VStack(spacing: 0) {
+            // 原生拖拽指示条
+            Capsule()
+                .fill(Color.white.opacity(0.28))
+                .frame(width: 36, height: 4)
+                .padding(.top, 10)
+                .padding(.bottom, 6)
+
+            // 顶部导航栏：左无描边圆按钮 + 居中标题 + 右胶囊「完成」按钮
+            ZStack {
+                Text("播放队列 (\(player.queue.count))")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+
+                HStack {
                     Button {
+                        HapticManager.shared.selection()
                         player.cyclePlaybackMode()
                     } label: {
-                        Label(player.roaming ? "退出漫游" : player.playbackMode.title, systemImage: player.roaming ? "dot.radiowaves.left.and.right" : player.playbackMode.iconName)
-                            .font(.caption)
+                        Image(systemName: player.roaming ? "dot.radiowaves.left.and.right" : player.playbackMode.iconName)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(player.roaming ? AppTheme.appleMusicRed : .white)
+                            .frame(width: 34, height: 34)
+                            .background(Color.white.opacity(0.12), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(player.roaming ? "退出漫游" : player.playbackMode.title)
+
+                    Spacer()
+
+                    Button {
+                        HapticManager.shared.impact(.light)
+                        dismiss()
+                    } label: {
+                        Text("完成")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .frame(height: 32)
+                            .background(Color.white.opacity(0.12), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 4)
+            .padding(.bottom, 12)
+
+            Rectangle()
+                .fill(Color.white.opacity(0.08))
+                .frame(height: 0.5)
+
+            if player.queue.isEmpty {
+                Spacer()
+                ContentUnavailableView("播放队列为空", systemImage: "music.note.list")
+                    .foregroundStyle(.white.opacity(0.75))
+                Spacer()
+            } else {
+                queueList
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var queueList: some View {
+        let queue = player.queue
+        let currentIdx = currentQueueIndex
+
+        List {
+            if let currentIdx, queue.indices.contains(currentIdx) {
+                let currentTrack = queue[currentIdx]
+                let upcoming: [Track] = (currentIdx + 1 < queue.count) ? Array(queue[(currentIdx + 1)...]) : []
+                let previous: [Track] = (currentIdx > 0) ? Array(queue[0..<currentIdx]) : []
+
+                // 正在播放
+                nowPlayingRow(track: currentTrack, index: currentIdx)
+                    .padding(.top, 10)
+                    .padding(.bottom, 4)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+
+                // 接下来播放
+                if !upcoming.isEmpty {
+                    sectionHeader("接下来播放", topPadding: 12)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+
+                    ForEach(Array(upcoming.enumerated()), id: \.element.id) { offset, track in
+                        let actualIndex = currentIdx + 1 + offset
+                        queueRow(
+                            track: track,
+                            index: actualIndex,
+                            showDivider: offset != upcoming.count - 1
+                        )
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button(role: .destructive) {
+                                HapticManager.shared.impact(.light)
+                                player.removeFromQueue(at: IndexSet(integer: actualIndex))
+                            } label: {
+                                Label("移除", systemImage: "trash")
+                            }
+                        }
+                    }
+                    .onMove { source, destination in
+                        let base = currentIdx + 1
+                        let mappedSource = IndexSet(source.map { $0 + base })
+                        player.moveQueue(from: mappedSource, to: destination + base)
                     }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+
+                // 队列前面（从中间切歌时仍可访问前面的曲目）
+                if !previous.isEmpty {
+                    sectionHeader("队列前面", topPadding: 16)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+
+                    ForEach(Array(previous.enumerated()), id: \.element.id) { offset, track in
+                        queueRow(
+                            track: track,
+                            index: offset,
+                            showDivider: offset != previous.count - 1
+                        )
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button(role: .destructive) {
+                                HapticManager.shared.impact(.light)
+                                player.removeFromQueue(at: IndexSet(integer: offset))
+                            } label: {
+                                Label("移除", systemImage: "trash")
+                            }
+                        }
+                    }
+                    .onMove { source, destination in
+                        player.moveQueue(from: source, to: destination)
+                    }
                 }
+            } else {
+                ForEach(Array(queue.enumerated()), id: \.element.id) { index, track in
+                    queueRow(
+                        track: track,
+                        index: index,
+                        showDivider: index != queue.count - 1
+                    )
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                        Button(role: .destructive) {
+                            HapticManager.shared.impact(.light)
+                            player.removeFromQueue(at: IndexSet(integer: index))
+                        } label: {
+                            Label("移除", systemImage: "trash")
+                        }
+                    }
+                }
+                .onMove { source, destination in
+                    player.moveQueue(from: source, to: destination)
+                }
+            }
+
+            Color.clear
+                .frame(height: 24)
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .environment(\.defaultMinListRowHeight, 1)
+    }
+
+    private func sectionHeader(_ title: String, topPadding: CGFloat) -> some View {
+        HStack {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.45))
+            Spacer()
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, topPadding)
+        .padding(.bottom, 6)
+    }
+
+    private func nowPlayingRow(track: Track, index: Int) -> some View {
+        Button {
+            HapticManager.shared.impact(.light)
+            player.playQueue(player.queue, startAt: index, keepingRadio: true)
+        } label: {
+            HStack(spacing: 12) {
+                ArtworkView(url: track.coverURL, cornerRadius: 7, decodePixelSize: 160)
+                    .frame(width: 44, height: 44)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(track.title)
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(AppTheme.appleMusicRed)
+                        .lineLimit(1)
+                    Text(track.artist)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Color.white.opacity(0.68))
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 8)
+
+                Image(systemName: "waveform")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(AppTheme.appleMusicRed)
+                    .symbolEffect(.variableColor.iterative, isActive: player.isPlaying)
+                    .frame(width: 24, height: 24)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.white.opacity(0.07))
+            )
+            .padding(.horizontal, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func queueRow(track: Track, index: Int, showDivider: Bool) -> some View {
+        VStack(spacing: 0) {
+            Button {
+                HapticManager.shared.impact(.light)
+                player.playQueue(player.queue, startAt: index, keepingRadio: true)
+            } label: {
+                HStack(spacing: 12) {
+                    ArtworkView(url: track.coverURL, cornerRadius: 7, decodePixelSize: 160)
+                        .frame(width: 44, height: 44)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(track.title)
+                            .font(.system(size: 15.5, weight: .medium))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text(track.artist)
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color.white.opacity(0.55))
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.28))
+                        .frame(width: 24, height: 24)
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 9)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if showDivider {
+                Rectangle()
+                    .fill(Color.white.opacity(0.08))
+                    .frame(height: 0.5)
+                    .padding(.leading, 74)
+                    .padding(.trailing, 18)
             }
         }
     }

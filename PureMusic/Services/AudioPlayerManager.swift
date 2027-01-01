@@ -537,6 +537,23 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
+    func moveQueue(from source: IndexSet, to destination: Int) {
+        guard !queue.isEmpty else { return }
+        let currentID = currentTrack?.id
+        let validIndices = source.filter { queue.indices.contains($0) }.sorted()
+        guard !validIndices.isEmpty else { return }
+        let moved = validIndices.map { queue[$0] }
+        let removedBeforeDest = validIndices.filter { $0 < destination }.count
+        for index in validIndices.reversed() {
+            queue.remove(at: index)
+        }
+        let insertAt = min(max(0, destination - removedBeforeDest), queue.count)
+        queue.insert(contentsOf: moved, at: insertAt)
+        if let currentID, let newIndex = queue.firstIndex(where: { $0.id == currentID }) {
+            currentIndex = newIndex
+        }
+    }
+
     func togglePlayPause() {
         guard currentTrack != nil else { return }
         if !playbackPaused && (isPlaying || isLoading) {
