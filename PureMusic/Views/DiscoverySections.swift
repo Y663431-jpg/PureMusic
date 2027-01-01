@@ -37,10 +37,30 @@ enum MusicChartCategory: String, CaseIterable, Identifiable {
 
     var gradientColors: [Color] {
         switch self {
-        case .hot: return [Color(red: 0.88, green: 0.24, blue: 0.36), Color(red: 0.45, green: 0.12, blue: 0.28)]
-        case .newSongs: return [Color(red: 0.15, green: 0.56, blue: 0.86), Color(red: 0.08, green: 0.24, blue: 0.52)]
-        case .soaring: return [Color(red: 0.52, green: 0.30, blue: 0.88), Color(red: 0.22, green: 0.14, blue: 0.48)]
-        case .western: return [Color(red: 0.88, green: 0.48, blue: 0.16), Color(red: 0.46, green: 0.20, blue: 0.10)]
+        case .hot:
+            return [
+                Color(red: 0.91, green: 0.21, blue: 0.34),
+                Color(red: 0.64, green: 0.12, blue: 0.27),
+                Color(red: 0.29, green: 0.08, blue: 0.17)
+            ]
+        case .newSongs:
+            return [
+                Color(red: 0.14, green: 0.55, blue: 0.90),
+                Color(red: 0.09, green: 0.32, blue: 0.62),
+                Color(red: 0.06, green: 0.16, blue: 0.34)
+            ]
+        case .soaring:
+            return [
+                Color(red: 0.54, green: 0.30, blue: 0.91),
+                Color(red: 0.33, green: 0.16, blue: 0.65),
+                Color(red: 0.15, green: 0.09, blue: 0.34)
+            ]
+        case .western:
+            return [
+                Color(red: 0.91, green: 0.48, blue: 0.17),
+                Color(red: 0.62, green: 0.27, blue: 0.11),
+                Color(red: 0.29, green: 0.12, blue: 0.07)
+            ]
         }
     }
 }
@@ -183,19 +203,23 @@ struct ChartsShelfView: View {
     private func chartCard(_ category: MusicChartCategory) -> some View {
         let songs = store.chartTracks[category] ?? []
         let cardShape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let colors = category.gradientColors
+        let topColor = colors.first ?? AppTheme.appleMusicRed
+        let midColor = colors.count > 1 ? colors[1] : topColor.opacity(0.75)
+        let bottomColor = colors.last ?? Color.black.opacity(0.85)
 
         return NavigationLink {
             ChartDetailView(category: category, initialTracks: songs, showFullPlayer: $showFullPlayer)
         } label: {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(category.title)
-                            .font(.headline.bold())
+                            .font(.system(size: 18, weight: .bold))
                             .foregroundStyle(.white)
                         Text(category.subtitle)
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.78))
+                            .font(.system(size: 12, weight: .regular))
+                            .foregroundStyle(.white.opacity(0.76))
                     }
                     Spacer()
                     Button {
@@ -206,47 +230,47 @@ struct ChartsShelfView: View {
                         }
                     } label: {
                         Image(systemName: "play.fill")
-                            .font(.caption.bold())
+                            .font(.system(size: 12, weight: .bold))
                             .foregroundStyle(.black)
                             .frame(width: 30, height: 30)
-                            .background(.white.opacity(0.92), in: Circle())
+                            .background(.white.opacity(0.94), in: Circle())
                     }
                     .buttonStyle(.plain)
                     .disabled(songs.isEmpty)
                 }
 
                 if songs.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 10) {
                         ForEach(0..<3, id: \.self) { idx in
-                            HStack(spacing: 8) {
+                            HStack(spacing: 10) {
                                 Text("\(idx + 1)")
-                                    .font(.caption.bold().monospacedDigit())
-                                    .foregroundStyle(.white.opacity(0.5))
+                                    .font(.system(size: 13, weight: .bold).monospacedDigit())
+                                    .foregroundStyle(.white.opacity(0.55))
                                 RoundedRectangle(cornerRadius: 4)
-                                    .fill(.white.opacity(0.14))
-                                    .frame(height: 12)
+                                    .fill(.white.opacity(0.16))
+                                    .frame(height: 14)
                             }
                         }
                     }
-                    .padding(.top, 4)
+                    .padding(.top, 2)
                 } else {
-                    VStack(alignment: .leading, spacing: 7) {
+                    VStack(alignment: .leading, spacing: 9) {
                         ForEach(Array(songs.prefix(3).enumerated()), id: \.element.id) { idx, song in
-                            HStack(spacing: 8) {
-                                ArtworkView(url: song.coverURL, cornerRadius: 6, decodePixelSize: 96)
-                                    .frame(width: 32, height: 32)
+                            HStack(spacing: 9) {
+                                ArtworkView(url: song.coverURL, cornerRadius: 6, decodePixelSize: 108)
+                                    .frame(width: 36, height: 36)
                                 Text("\(idx + 1)")
-                                    .font(.caption.bold().monospacedDigit())
-                                    .foregroundStyle(.white.opacity(0.85))
+                                    .font(.system(size: 13, weight: .bold).monospacedDigit())
+                                    .foregroundStyle(.white.opacity(0.88))
                                     .frame(width: 14)
-                                VStack(alignment: .leading, spacing: 1) {
+                                VStack(alignment: .leading, spacing: 2) {
                                     Text(song.title)
-                                        .font(.caption.weight(.semibold))
+                                        .font(.system(size: 15, weight: .medium))
                                         .foregroundStyle(.white)
                                         .lineLimit(1)
                                     Text(song.artist)
-                                        .font(.caption2)
-                                        .foregroundStyle(.white.opacity(0.72))
+                                        .font(.system(size: 12, weight: .regular))
+                                        .foregroundStyle(Color.white.opacity(0.70))
                                         .lineLimit(1)
                                 }
                                 Spacer(minLength: 0)
@@ -255,19 +279,21 @@ struct ChartsShelfView: View {
                     }
                 }
             }
-            .padding(14)
-            .frame(width: 248, alignment: .leading)
+            .padding(.horizontal, 15)
+            .padding(.vertical, 14)
+            .frame(width: 268, alignment: .leading)
             .background(
                 LinearGradient(
-                    colors: category.gradientColors,
+                    stops: [
+                        .init(color: topColor, location: 0.0),
+                        .init(color: midColor, location: 0.56),
+                        .init(color: bottomColor, location: 1.0)
+                    ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 ),
                 in: cardShape
             )
-            .overlay {
-                cardShape.strokeBorder(.white.opacity(0.16), lineWidth: 0.7)
-            }
         }
         .buttonStyle(.plain)
     }
@@ -378,9 +404,6 @@ struct MoodChannelsGridView: View {
                             ),
                             in: shape
                         )
-                        .overlay {
-                            shape.strokeBorder(.white.opacity(0.14), lineWidth: 0.6)
-                        }
                     }
                     .buttonStyle(.plain)
                 }

@@ -142,6 +142,21 @@ private struct MixCover: View {
     var cornerRadius: CGFloat = 16
     var decodePixelSize: CGFloat = 280
 
+    private static let monthAbbreviations = [
+        "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+        "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"
+    ]
+
+    private static var dailyMonthText: String {
+        let month = Calendar.current.component(.month, from: Date())
+        guard (1...12).contains(month) else { return "日推" }
+        return monthAbbreviations[month - 1]
+    }
+
+    private static var dailyDayText: String {
+        String(format: "%02d", Calendar.current.component(.day, from: Date()))
+    }
+
     static func preferredCoverURLs(from tracks: [Track]) -> [URL] {
         var seen = Set<URL>()
         let urls = tracks.compactMap(\.coverURL).filter { seen.insert($0).inserted }
@@ -162,14 +177,30 @@ private struct MixCover: View {
         .aspectRatio(1, contentMode: .fit)
         .overlay(alignment: .bottomLeading) {
             if daily {
-                LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom)
-                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                HStack(alignment: .lastTextBaseline, spacing: 6) {
-                    Text(Date.now, format: .dateTime.day(.twoDigits))
-                        .font(.system(size: 36, weight: .regular, design: .serif))
-                    Image(systemName: "calendar").font(.body)
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.42),
+                        .init(color: .black.opacity(0.58), location: 1.0)
+                    ],
+                    startPoint: .topTrailing,
+                    endPoint: .bottomLeading
+                )
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+
+                VStack(alignment: .leading, spacing: -2) {
+                    Text(Self.dailyMonthText)
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .tracking(1.2)
+                        .foregroundStyle(.white.opacity(0.84))
+                    Text(Self.dailyDayText)
+                        .font(.system(size: 26, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
                 }
-                .padding(10).foregroundStyle(.white).accessibilityHidden(true)
+                .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+                .padding(.leading, 11)
+                .padding(.bottom, 9)
+                .accessibilityHidden(true)
             }
         }
     }
@@ -178,6 +209,7 @@ private struct MixCover: View {
 struct MixShelf: View {
     @ObservedObject var store: FeaturedStore
     @Binding var showFullPlayer: Bool
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var size
     @ObservedObject private var engine = UserPreferenceEngine.shared
 
@@ -186,14 +218,19 @@ struct MixShelf: View {
             NavigationLink {
                 allMixes
             } label: {
-                HStack {
-                    Text("为你精选").font(.title2.bold())
-                    Image(systemName: "chevron.right").font(.subheadline.bold()).foregroundStyle(.secondary)
+                HStack(spacing: 5) {
+                    Text("为你精选")
+                        .font(.title2.bold())
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.45) : Color.secondary)
                     Spacer()
-                    Text("查看全部").font(.subheadline).foregroundStyle(.secondary)
-                }.contentShape(Rectangle())
+                }
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain).padding(.horizontal, 18)
+            .buttonStyle(.plain)
+            .padding(.horizontal, 18)
+
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(FeaturedMix.allCases) { mix in

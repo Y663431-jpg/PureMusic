@@ -140,7 +140,7 @@ private struct MiniPlayerProgressLine: View {
     }
 }
 
-/// 为子页面底部预留悬浮 MiniPlayerBar 的安全滚动空间，并叠加透明到纯黑的柔和渐变遮罩，避免底栏透字或缝隙露头。
+/// 为子页面底部预留悬浮 MiniPlayerBar 的安全滚动空间，并贴合屏幕最底边叠加柔和短距离渐变遮罩。
 struct MiniPlayerInsetModifier: ViewModifier {
     @EnvironmentObject private var player: AudioPlayerManager
     @Binding var showFullPlayer: Bool
@@ -152,8 +152,8 @@ struct MiniPlayerInsetModifier: ViewModifier {
                     .frame(height: player.currentTrack != nil ? 76 : 0)
                     .allowsHitTesting(false)
             }
-            .overlay(alignment: .bottom) {
-                BottomScrollFadeMask(hasMiniPlayer: player.currentTrack != nil)
+            .overlay {
+                BottomScrollFadeMask(height: 100)
             }
     }
 }

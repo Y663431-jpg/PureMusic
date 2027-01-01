@@ -99,11 +99,17 @@ struct HomeView: View {
     }
 
     private var searchBar: some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").font(.title3.weight(.medium))
+        let fillColor = colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.06)
+        let hintColor = colorScheme == .dark ? Color.white.opacity(0.55) : Color.secondary
+
+        return HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(hintColor)
                 if searching {
                     TextField("搜索歌曲、歌手…", text: $keyword)
+                        .font(.system(size: 15, weight: .regular))
                         .textFieldStyle(.plain)
                         .focused($isInputFocused)
                         .submitLabel(.search)
@@ -116,34 +122,41 @@ struct HomeView: View {
                         }
                     if !keyword.isEmpty {
                         Button { keyword = ""; isInputFocused = true } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                        }.accessibilityLabel("清空关键词")
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 15))
+                                .foregroundStyle(hintColor)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("清空关键词")
                     }
                 } else {
-                    Text("搜索歌曲、歌手…").font(.body.weight(.medium))
+                    Text("搜索歌曲、歌手…")
+                        .font(.system(size: 15, weight: .regular))
+                        .foregroundStyle(hintColor)
                     Spacer(minLength: 0)
                 }
             }
-            .padding(.horizontal, 17)
-            .frame(minHeight: 48)
-            .pureGlassCapsule(interactive: true)
+            .padding(.horizontal, 14)
+            .frame(height: 41)
+            .background(fillColor, in: Capsule())
             .contentShape(Capsule())
             .onTapGesture {
                 if searching { isInputFocused = true }
                 else { setSearch(true) }
             }
             .accessibilityAddTraits(searching ? [] : .isButton)
+
             if searching {
                 Button("取消") { setSearch(false) }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 48)
-                    .pureGlassCapsule(interactive: true)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(AppTheme.appleMusicRed)
+                    .padding(.horizontal, 4)
+                    .frame(height: 41)
+                    .buttonStyle(.plain)
                     .fixedSize()
             }
         }
-        .padding(.top, searching ? 10 : 4)
+        .padding(.top, searching ? 8 : 4)
     }
 
     private func setSearch(_ active: Bool) {
@@ -161,33 +174,31 @@ struct HomeView: View {
 
     private var quickAccessChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            PureGlassContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    NavigationLink {
-                        MixDetail(store: mixes, mix: .daily, showFullPlayer: $showFullPlayer)
-                    } label: {
-                        quickChipLabel("每日推荐", icon: "calendar", tint: .pink)
-                    }
-                    NavigationLink {
-                        ChartDetailView(category: .hot, initialTracks: discovery.chartTracks[.hot] ?? [], showFullPlayer: $showFullPlayer)
-                    } label: {
-                        quickChipLabel("热歌榜", icon: "flame.fill", tint: .orange)
-                    }
-                    NavigationLink {
-                        ChartDetailView(category: .soaring, initialTracks: discovery.chartTracks[.soaring] ?? [], showFullPlayer: $showFullPlayer)
-                    } label: {
-                        quickChipLabel("飙升榜", icon: "chart.line.uptrend.xyaxis", tint: .purple)
-                    }
-                    NavigationLink {
-                        MixDetail(store: mixes, mix: .lossless, showFullPlayer: $showFullPlayer)
-                    } label: {
-                        quickChipLabel("无损精选", icon: "hifispeaker.2.fill", tint: .blue)
-                    }
-                    NavigationLink {
-                        MixDetail(store: mixes, mix: .releases, showFullPlayer: $showFullPlayer)
-                    } label: {
-                        quickChipLabel("新歌速递", icon: "sparkles", tint: .teal)
-                    }
+            HStack(spacing: 8) {
+                NavigationLink {
+                    MixDetail(store: mixes, mix: .daily, showFullPlayer: $showFullPlayer)
+                } label: {
+                    quickChipLabel("每日推荐", icon: "calendar", tint: .pink)
+                }
+                NavigationLink {
+                    ChartDetailView(category: .hot, initialTracks: discovery.chartTracks[.hot] ?? [], showFullPlayer: $showFullPlayer)
+                } label: {
+                    quickChipLabel("热歌榜", icon: "flame.fill", tint: .orange)
+                }
+                NavigationLink {
+                    ChartDetailView(category: .soaring, initialTracks: discovery.chartTracks[.soaring] ?? [], showFullPlayer: $showFullPlayer)
+                } label: {
+                    quickChipLabel("飙升榜", icon: "chart.line.uptrend.xyaxis", tint: .purple)
+                }
+                NavigationLink {
+                    MixDetail(store: mixes, mix: .lossless, showFullPlayer: $showFullPlayer)
+                } label: {
+                    quickChipLabel("无损音质", icon: "hifispeaker.2.fill", tint: .blue)
+                }
+                NavigationLink {
+                    MixDetail(store: mixes, mix: .releases, showFullPlayer: $showFullPlayer)
+                } label: {
+                    quickChipLabel("新歌速递", icon: "sparkles", tint: .teal)
                 }
             }
             .buttonStyle(.plain)
@@ -197,17 +208,22 @@ struct HomeView: View {
     }
 
     private func quickChipLabel(_ title: String, icon: String, tint: Color) -> some View {
-        HStack(spacing: 6) {
+        let chipFill = colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.06)
+        let textColor = colorScheme == .dark ? Color.white.opacity(0.90) : Color.primary
+
+        return HStack(spacing: 5) {
             Image(systemName: icon)
-                .font(.caption.weight(.semibold))
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(tint)
             Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.primary)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(textColor)
+                .lineLimit(1)
         }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 8)
-        .pureGlassCapsule(interactive: true)
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(chipFill, in: Capsule())
     }
 
     private var homeContent: some View {
@@ -269,11 +285,17 @@ struct HomeView: View {
                     Spacer()
                     Button { refreshID += 1 } label: {
                         Label("换一批", systemImage: "arrow.clockwise")
-                            .font(.subheadline.weight(.medium))
-                            .padding(.horizontal, 14).frame(minHeight: 38)
-                            .pureGlassCapsule(interactive: true)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.85) : Color.primary)
+                            .padding(.horizontal, 12)
+                            .frame(height: 32)
+                            .background(
+                                colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.06),
+                                in: Capsule()
+                            )
                     }
-                    .buttonStyle(.plain).disabled(loadingPicks)
+                    .buttonStyle(.plain)
+                    .disabled(loadingPicks)
                 }
                 .padding(.horizontal, 18)
 
@@ -298,7 +320,7 @@ struct HomeView: View {
                     }
                 }
             }
-            .padding(.bottom, 108)
+            .padding(.bottom, 124)
         }
     }
 
@@ -342,7 +364,7 @@ struct HomeView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, 8)
-                .padding(.bottom, 108)
+                .padding(.bottom, 124)
             }
             .scrollDismissesKeyboard(.interactively)
         }
@@ -509,12 +531,15 @@ struct HomeView: View {
 private struct FlowTagGrid: View {
     let items: [String]
     let onTap: (String) -> Void
+    @Environment(\.colorScheme) private var colorScheme
 
     private let columns = [
         GridItem(.adaptive(minimum: 92), spacing: 8)
     ]
 
     var body: some View {
+        let chipFill = colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.06)
+
         LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
             ForEach(items, id: \.self) { item in
                 Button {
@@ -522,13 +547,13 @@ private struct FlowTagGrid: View {
                     onTap(item)
                 } label: {
                     Text(item)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.primary)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.90) : Color.primary)
                         .lineLimit(1)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .frame(maxWidth: .infinity)
-                        .pureGlassCapsule(interactive: true)
+                        .background(chipFill, in: Capsule())
                 }
                 .buttonStyle(.plain)
             }

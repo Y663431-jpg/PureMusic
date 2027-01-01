@@ -379,36 +379,29 @@ struct NavBarCircleButton: View {
     }
 }
 
-/// 屏幕底部柔和渐隐遮罩：覆盖迷你播放条与底部 TabBar 区域及两者缝隙，避免歌曲列表露头或透字发花
+/// 屏幕最底部柔和短距离渐隐遮罩：严格贴合屏幕物理底边，避免在屏幕中下部悬空形成黑带
 struct BottomScrollFadeMask: View {
-    var hasMiniPlayer: Bool = false
+    var height: CGFloat = 100
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let bottomColor = colorScheme == .dark ? Color.black : Color(.systemBackground)
-        let maskHeight: CGFloat = hasMiniPlayer ? 188 : 118
 
-        LinearGradient(
-            stops: hasMiniPlayer
-                ? [
-                    .init(color: bottomColor.opacity(0.0), location: 0.0),
-                    .init(color: bottomColor.opacity(0.68), location: 0.36),
-                    .init(color: bottomColor.opacity(0.95), location: 0.62),
-                    .init(color: bottomColor, location: 0.80),
-                    .init(color: bottomColor, location: 1.0)
-                ]
-                : [
-                    .init(color: bottomColor.opacity(0.0), location: 0.0),
-                    .init(color: bottomColor.opacity(0.78), location: 0.50),
-                    .init(color: bottomColor, location: 0.82),
-                    .init(color: bottomColor, location: 1.0)
-                ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-        .frame(height: maskHeight)
-        .ignoresSafeArea(edges: .bottom)
-        .allowsHitTesting(false)
+        Color.clear
+            .overlay(alignment: .bottom) {
+                LinearGradient(
+                    stops: [
+                        .init(color: bottomColor.opacity(0.0), location: 0.0),
+                        .init(color: bottomColor.opacity(0.45), location: 0.48),
+                        .init(color: bottomColor.opacity(0.95), location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: height)
+            }
+            .ignoresSafeArea(edges: .bottom)
+            .allowsHitTesting(false)
     }
 }
 
