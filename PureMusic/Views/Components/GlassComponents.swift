@@ -22,8 +22,15 @@ enum AppAppearanceMode: String, CaseIterable, Identifiable {
 }
 
 enum AppTheme {
+    static let appleMusicRed = Color(red: 250.0 / 255.0, green: 45.0 / 255.0, blue: 72.0 / 255.0)
+    static let deepSurfaceDark = Color(red: 11.0 / 255.0, green: 11.0 / 255.0, blue: 13.0 / 255.0)
+
     static func canvasBackground(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark ? Color.black : Color(.systemGroupedBackground)
+    }
+
+    static func detailBackground(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? deepSurfaceDark : Color(.systemBackground)
     }
 
     static func subtleBorder(for colorScheme: ColorScheme) -> Color {
@@ -147,10 +154,196 @@ struct PureGlassContainer<Content: View>: View {
     }
 }
 
+/// Apple Music 风格顶部封面高斯模糊氛围渐变背景（告别纯黑死板底色）
+struct PlaylistAmbientBackdrop: View {
+    let coverURL: URL?
+    var fallbackURLs: [URL] = []
+    var tintColors: [Color]? = nil
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let base = AppTheme.detailBackground(for: colorScheme)
+        ZStack(alignment: .top) {
+            base.ignoresSafeArea()
+
+            GeometryReader { geo in
+                ZStack {
+                    if let coverURL {
+                        ArtworkView(
+                            url: coverURL,
+                            cornerRadius: 0,
+                            fallbackURLs: fallbackURLs,
+                            decodePixelSize: 320,
+                            fixedSize: CGSize(width: max(1, geo.size.width), height: 420)
+                        )
+                        .scaleEffect(1.35)
+                        .blur(radius: 62, opaque: false)
+                        .saturation(1.35)
+                        .opacity(colorScheme == .dark ? 0.42 : 0.28)
+                    } else if let tintColors, !tintColors.isEmpty {
+                        LinearGradient(
+                            colors: tintColors,
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        .blur(radius: 56, opaque: false)
+                        .opacity(colorScheme == .dark ? 0.42 : 0.25)
+                    }
+
+                    LinearGradient(
+                        stops: [
+                            .init(color: base.opacity(0.18), location: 0.0),
+                            .init(color: base.opacity(0.58), location: 0.56),
+                            .init(color: base, location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+                .frame(width: geo.size.width, height: 440)
+                .clipped()
+            }
+            .frame(height: 440)
+            .ignoresSafeArea(edges: .top)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// Apple Music 风格等宽圆角矩形主操作栏（播放全部 + 随机播放）
+struct PlaylistActionButtons: View {
+    let onPlayAll: () -> Void
+    let onShuffle: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let fillColor = colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.06)
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+
+        HStack(spacing: 12) {
+            Button {
+                HapticManager.shared.impact(.medium)
+                onPlayAll()
+            } label: {
+                Label("播放全部", systemImage: "play.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(AppTheme.appleMusicRed)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 46)
+                    .background(fillColor, in: shape)
+                    .contentShape(shape)
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                HapticManager.shared.impact(.light)
+                onShuffle()
+            } label: {
+                Label("随机播放", systemImage: "shuffle")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(AppTheme.appleMusicRed)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 46)
+                    .background(fillColor, in: shape)
+                    .contentShape(shape)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+/// 顶部导航栏右上角轻量级圆形半透明图标按钮（iOS 26/27 使用原生液态玻璃圆钮，旧版使用 34×34pt 半透明圆底）
+struct NavBarCircleButton: View {
+    let systemImage: String
+    var isActive: Bool = false
+    var isLoading: Bool = false
+    var accessibilityLabel: String
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Button(action: action) {
+            iconContent
+        }
+        .accessibilityLabel(accessibilityLabel)
+    }
+
+    @ViewBuilder
+    private var iconContent: some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            Group {
+                if isLoading {
+                    ProgressView()
+                        .scaleEffect(0.75)
+                } else {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(isActive ? AppTheme.appleMusicRed : Color.primary)
+                }
+            }
+        } else {
+            legacyCircleIcon
+        }
+        #else
+        legacyCircleIcon
+        #endif
+    }
+
+    private var legacyCircleIcon: some View {
+        Group {
+            if isLoading {
+                ProgressView()
+                    .scaleEffect(0.72)
+                    .tint(.primary)
+            } else {
+                Image(systemName: systemImage)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(isActive ? AppTheme.appleMusicRed : Color.primary)
+            }
+        }
+        .frame(width: 34, height: 34)
+        .background {
+            if colorScheme == .dark {
+                Circle().fill(Color.white.opacity(0.12))
+            } else {
+                Circle().fill(.ultraThinMaterial)
+            }
+        }
+        .contentShape(Circle())
+    }
+}
+
+/// 屏幕底部极柔和渐隐遮罩，避免底部 TabBar 生硬切裁最后一行歌曲
+struct BottomScrollFadeMask: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let base = AppTheme.detailBackground(for: colorScheme)
+        LinearGradient(
+            stops: [
+                .init(color: base.opacity(0), location: 0),
+                .init(color: base.opacity(0.65), location: 0.55),
+                .init(color: base.opacity(0.92), location: 1.0)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        .frame(height: 84)
+        .ignoresSafeArea(edges: .bottom)
+        .allowsHitTesting(false)
+    }
+}
+
 struct TrackRowView: View {
     let track: Track
     let isActive: Bool
     let subtitleSuffix: String?
+    let showDivider: Bool
+    let horizontalPadding: CGFloat
     let onTap: () -> Void
     let onAddToPlaylist: (Track) -> Void
 
@@ -162,126 +355,139 @@ struct TrackRowView: View {
         track: Track,
         isActive: Bool = false,
         subtitleSuffix: String? = nil,
+        showDivider: Bool = true,
+        horizontalPadding: CGFloat = 18,
         onTap: @escaping () -> Void,
         onAddToPlaylist: @escaping (Track) -> Void
     ) {
         self.track = track
         self.isActive = isActive
         self.subtitleSuffix = subtitleSuffix
+        self.showDivider = showDivider
+        self.horizontalPadding = horizontalPadding
         self.onTap = onTap
         self.onAddToPlaylist = onAddToPlaylist
     }
 
     var body: some View {
-        let rowShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        HStack(spacing: 12) {
-            ZStack {
-                ArtworkView(url: track.coverURL, cornerRadius: 10, decodePixelSize: 160)
-                    .frame(width: 50, height: 50)
+        let coverSide: CGFloat = 48
+        let coverSpacing: CGFloat = 12
+        let subtitleColor = colorScheme == .dark ? Color.white.opacity(0.55) : Color.secondary
+        let dividerColor = colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.08)
 
-                if isActive {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.black.opacity(0.45))
-                        .frame(width: 50, height: 50)
-                    Image(systemName: "waveform")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
-                }
-            }
+        VStack(spacing: 0) {
+            HStack(spacing: coverSpacing) {
+                ZStack {
+                    ArtworkView(url: track.coverURL, cornerRadius: 7, decodePixelSize: 160)
+                        .frame(width: coverSide, height: coverSide)
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(track.title)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(isActive ? Color.accentColor : Color.primary)
-                    .lineLimit(1)
-
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if cacheManager.isCached(track) {
-                        Image(systemName: "arrow.down.circle.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.green)
+                    if isActive {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color.black.opacity(0.45))
+                            .frame(width: coverSide, height: coverSide)
+                        Image(systemName: "waveform")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(AppTheme.appleMusicRed)
                     }
-                    let detail = subtitleSuffix?.isEmpty == false ? subtitleSuffix : (track.duration > 0 ? track.formattedDuration : nil)
-                    Text([track.artist, detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(track.title)
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(isActive ? AppTheme.appleMusicRed : Color.primary)
                         .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
 
-            if let progress = cacheManager.downloadProgress[track.id] {
-                ProgressView(value: progress)
-                    .progressViewStyle(.circular)
-                    .tint(.accentColor)
-                    .scaleEffect(0.75)
-                    .frame(width: 28, height: 28)
-            }
-
-            Menu {
-                Button {
-                    library.toggleFavorite(track)
-                } label: {
-                    Label(
-                        library.isFavorite(track) ? "取消收藏" : "添加到我喜欢",
-                        systemImage: library.isFavorite(track) ? "heart.slash" : "heart"
-                    )
-                }
-
-                Button {
-                    onAddToPlaylist(track)
-                } label: {
-                    Label("添加到歌单", systemImage: "text.badge.plus")
-                }
-
-                Button {
-                    AudioPlayerManager.shared.appendToQueue(track)
-                } label: {
-                    Label("加入播放队列", systemImage: "list.bullet.indent")
-                }
-
-                Divider()
-
-                if cacheManager.isCached(track) {
-                    Button(role: .destructive) {
-                        cacheManager.deleteCache(for: track)
-                    } label: {
-                        Label("删除本地缓存", systemImage: "trash")
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        if cacheManager.isCached(track) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.green)
+                        }
+                        let detail = subtitleSuffix?.isEmpty == false ? subtitleSuffix : (track.duration > 0 ? track.formattedDuration : nil)
+                        Text([track.artist, detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundStyle(subtitleColor)
+                            .lineLimit(1)
                     }
-                } else if cacheManager.isDownloading(track) {
-                    Button(role: .destructive) {
-                        cacheManager.cancelDownload(trackID: track.id)
-                    } label: {
-                        Label("取消缓存", systemImage: "xmark.circle")
-                    }
-                } else {
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if let progress = cacheManager.downloadProgress[track.id] {
+                    ProgressView(value: progress)
+                        .progressViewStyle(.circular)
+                        .tint(AppTheme.appleMusicRed)
+                        .scaleEffect(0.72)
+                        .frame(width: 24, height: 24)
+                }
+
+                Menu {
                     Button {
-                        cacheManager.download(track: track)
+                        library.toggleFavorite(track)
                     } label: {
-                        Label("一键下载缓存", systemImage: "arrow.down.circle")
+                        Label(
+                            library.isFavorite(track) ? "取消收藏" : "添加到我喜欢",
+                            systemImage: library.isFavorite(track) ? "heart.slash" : "heart"
+                        )
                     }
+
+                    Button {
+                        onAddToPlaylist(track)
+                    } label: {
+                        Label("添加到歌单", systemImage: "text.badge.plus")
+                    }
+
+                    Button {
+                        AudioPlayerManager.shared.appendToQueue(track)
+                    } label: {
+                        Label("加入播放队列", systemImage: "list.bullet.indent")
+                    }
+
+                    Divider()
+
+                    if cacheManager.isCached(track) {
+                        Button(role: .destructive) {
+                            cacheManager.deleteCache(for: track)
+                        } label: {
+                            Label("删除本地缓存", systemImage: "trash")
+                        }
+                    } else if cacheManager.isDownloading(track) {
+                        Button(role: .destructive) {
+                            cacheManager.cancelDownload(trackID: track.id)
+                        } label: {
+                            Label("取消缓存", systemImage: "xmark.circle")
+                        }
+                    } else {
+                        Button {
+                            cacheManager.download(track: track)
+                        } label: {
+                            Label("一键下载缓存", systemImage: "arrow.down.circle")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 16, weight: .regular))
+                        .foregroundStyle(subtitleColor)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityLabel("更多歌曲操作")
             }
-            .accessibilityLabel("更多歌曲操作")
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(
-            colorScheme == .dark ? Color.white.opacity(0.06) : Color(.secondarySystemGroupedBackground),
-            in: rowShape
-        )
-        .overlay {
-            rowShape.strokeBorder(AppTheme.subtleBorder(for: colorScheme), lineWidth: 0.5)
-        }
-        .contentShape(rowShape)
-        .onTapGesture {
-            onTap()
+            .padding(.leading, horizontalPadding)
+            .padding(.trailing, max(0, horizontalPadding - 10))
+            .frame(minHeight: 64)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                onTap()
+            }
+
+            if showDivider {
+                Rectangle()
+                    .fill(dividerColor)
+                    .frame(height: 0.5)
+                    .padding(.leading, horizontalPadding + coverSide + coverSpacing)
+                    .padding(.trailing, horizontalPadding)
+            }
         }
     }
 }

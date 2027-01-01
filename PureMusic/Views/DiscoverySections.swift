@@ -402,81 +402,116 @@ struct ChartDetailView: View {
     @State private var selectedForPlaylist: Track?
 
     var body: some View {
-        ScrollView {
-            LazyVStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(category.title)
-                        .font(.title.bold())
-                        .foregroundStyle(.white)
-                    Text("\(category.subtitle) · 共 \(tracks.count) 首")
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.82))
-                    if !tracks.isEmpty {
-                        HStack(spacing: 10) {
-                            Button {
-                                if let first = tracks.first {
-                                    player.play(track: first, in: tracks)
-                                    showFullPlayer = true
-                                }
-                            } label: {
-                                Label("播放全部", systemImage: "play.fill")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.black)
-                                    .padding(.horizontal, 18)
-                                    .padding(.vertical, 10)
-                                    .background(.white, in: Capsule())
+        let dividerColor = colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.08)
+        let coverURLs = tracks.compactMap(\.coverURL)
+
+        ZStack(alignment: .bottom) {
+            PlaylistAmbientBackdrop(
+                coverURL: coverURLs.first,
+                fallbackURLs: Array(coverURLs.dropFirst().prefix(3)),
+                tintColors: category.gradientColors
+            )
+
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 0) {
+                    VStack(spacing: 12) {
+                        ZStack(alignment: .bottomLeading) {
+                            if let firstCover = coverURLs.first {
+                                ArtworkView(
+                                    url: firstCover,
+                                    cornerRadius: 14,
+                                    fallbackURLs: Array(coverURLs.dropFirst().prefix(3)),
+                                    decodePixelSize: 520,
+                                    fixedSize: CGSize(width: 216, height: 216)
+                                )
+                            } else {
+                                LinearGradient(
+                                    colors: category.gradientColors,
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                                .frame(width: 216, height: 216)
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                             }
-                            Button {
-                                let shuffled = tracks.shuffled()
-                                if let first = shuffled.first {
-                                    player.play(track: first, in: shuffled)
-                                    showFullPlayer = true
+                            LinearGradient(
+                                colors: [.clear, .black.opacity(0.55)],
+                                startPoint: .center,
+                                endPoint: .bottom
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            Text(category.title)
+                                .font(.system(size: 20, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(14)
+                        }
+                        .frame(width: 216, height: 216)
+                        .shadow(color: .black.opacity(0.45), radius: 20, x: 0, y: 12)
+                        .padding(.top, 14)
+
+                        VStack(spacing: 5) {
+                            Text(category.title)
+                                .font(.system(size: 24, weight: .bold))
+                            Text(tracks.isEmpty ? category.subtitle : "\(category.subtitle) · \(tracks.count) 首")
+                                .font(.system(size: 13))
+                                .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.55) : Color.secondary)
+                        }
+                        .padding(.top, 4)
+
+                        if !tracks.isEmpty {
+                            PlaylistActionButtons(
+                                onPlayAll: {
+                                    if let first = tracks.first {
+                                        player.play(track: first, in: tracks)
+                                        showFullPlayer = true
+                                    }
+                                },
+                                onShuffle: {
+                                    let shuffled = tracks.shuffled()
+                                    if let first = shuffled.first {
+                                        player.play(track: first, in: shuffled)
+                                        showFullPlayer = true
+                                    }
                                 }
-                            } label: {
-                                Label("随机播放", systemImage: "shuffle")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 10)
-                                    .background(.white.opacity(0.22), in: Capsule())
+                            )
+                            .padding(.top, 6)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 18)
+
+                    if loading && tracks.isEmpty {
+                        ProgressView().padding(.top, 36)
+                    } else if !tracks.isEmpty {
+                        Rectangle()
+                            .fill(dividerColor)
+                            .frame(height: 0.5)
+                            .padding(.horizontal, 18)
+
+                        LazyVStack(spacing: 0) {
+                            ForEach(tracks) { track in
+                                TrackRowView(
+                                    track: track,
+                                    isActive: player.currentTrack?.id == track.id,
+                                    showDivider: track.id != tracks.last?.id,
+                                    horizontalPadding: 18,
+                                    onTap: {
+                                        player.play(track: track, in: tracks)
+                                    },
+                                    onAddToPlaylist: { selectedForPlaylist = $0 }
+                                )
                             }
                         }
-                        .buttonStyle(.plain)
-                        .padding(.top, 4)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(18)
-                .background(
-                    LinearGradient(
-                        colors: category.gradientColors,
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    in: RoundedRectangle(cornerRadius: 22, style: .continuous)
-                )
-
-                if loading && tracks.isEmpty {
-                    ProgressView().padding(.top, 32)
-                } else {
-                    ForEach(tracks) { track in
-                        TrackRowView(
-                            track: track,
-                            isActive: player.currentTrack?.id == track.id,
-                            onTap: {
-                                player.play(track: track, in: tracks)
-                            },
-                            onAddToPlaylist: { selectedForPlaylist = $0 }
-                        )
-                    }
-                }
+                .padding(.bottom, 112)
             }
-            .padding(16)
+
+            BottomScrollFadeMask()
         }
-        .background(AppTheme.canvasBackground(for: colorScheme).ignoresSafeArea())
-        .navigationTitle(category.title)
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .withMiniPlayerBar(showFullPlayer: $showFullPlayer)
         .sheet(item: $selectedForPlaylist) {
             AddToPlaylistSheet(track: $0).presentationDetents([.medium, .large])
@@ -506,45 +541,95 @@ struct ArtistTracksDetailView: View {
     @State private var selectedForPlaylist: Track?
 
     var body: some View {
-        ScrollView {
-            LazyVStack(spacing: 10) {
-                if loading {
-                    ProgressView("正在加载 \(artist) 热门歌曲…").padding(.top, 40)
-                } else if tracks.isEmpty {
-                    ContentUnavailableView("暂无 \(artist) 歌曲", systemImage: "music.mic")
-                } else {
-                    HStack(spacing: 10) {
-                        Button {
-                            if let first = tracks.first {
-                                player.play(track: first, in: tracks)
-                                showFullPlayer = true
-                            }
-                        } label: {
-                            Label("播放全部 (\(tracks.count))", systemImage: "play.fill")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .pureGlassCapsule(tint: .pink, interactive: true)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.bottom, 4)
+        let dividerColor = colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.08)
+        let coverURLs = tracks.compactMap(\.coverURL)
 
-                    ForEach(tracks) { track in
-                        TrackRowView(
-                            track: track,
-                            isActive: player.currentTrack?.id == track.id,
-                            onTap: { player.play(track: track, in: tracks) },
-                            onAddToPlaylist: { selectedForPlaylist = $0 }
+        ZStack(alignment: .bottom) {
+            PlaylistAmbientBackdrop(
+                coverURL: coverURLs.first,
+                fallbackURLs: Array(coverURLs.dropFirst().prefix(3))
+            )
+
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 0) {
+                    VStack(spacing: 12) {
+                        ArtworkView(
+                            url: coverURLs.first,
+                            cornerRadius: 108,
+                            fallbackURLs: Array(coverURLs.dropFirst().prefix(3)),
+                            decodePixelSize: 520,
+                            fixedSize: CGSize(width: 212, height: 212)
                         )
+                        .shadow(color: .black.opacity(0.45), radius: 20, x: 0, y: 12)
+                        .padding(.top, 14)
+
+                        VStack(spacing: 5) {
+                            Text(artist)
+                                .font(.system(size: 24, weight: .bold))
+                            if !tracks.isEmpty {
+                                Text("热门单曲 · \(tracks.count) 首")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.55) : Color.secondary)
+                            }
+                        }
+                        .padding(.top, 4)
+
+                        if !tracks.isEmpty {
+                            PlaylistActionButtons(
+                                onPlayAll: {
+                                    if let first = tracks.first {
+                                        player.play(track: first, in: tracks)
+                                        showFullPlayer = true
+                                    }
+                                },
+                                onShuffle: {
+                                    let shuffled = tracks.shuffled()
+                                    if let first = shuffled.first {
+                                        player.play(track: first, in: shuffled)
+                                        showFullPlayer = true
+                                    }
+                                }
+                            )
+                            .padding(.top, 6)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 18)
+
+                    if loading {
+                        ProgressView("正在加载 \(artist) 热门歌曲…").padding(.top, 36)
+                    } else if tracks.isEmpty {
+                        ContentUnavailableView("暂无 \(artist) 歌曲", systemImage: "music.mic")
+                            .padding(.top, 28)
+                    } else {
+                        Rectangle()
+                            .fill(dividerColor)
+                            .frame(height: 0.5)
+                            .padding(.horizontal, 18)
+
+                        LazyVStack(spacing: 0) {
+                            ForEach(tracks) { track in
+                                TrackRowView(
+                                    track: track,
+                                    isActive: player.currentTrack?.id == track.id,
+                                    showDivider: track.id != tracks.last?.id,
+                                    horizontalPadding: 18,
+                                    onTap: { player.play(track: track, in: tracks) },
+                                    onAddToPlaylist: { selectedForPlaylist = $0 }
+                                )
+                            }
+                        }
                     }
                 }
+                .padding(.bottom, 112)
             }
-            .padding(16)
+
+            BottomScrollFadeMask()
         }
-        .background(AppTheme.canvasBackground(for: colorScheme).ignoresSafeArea())
-        .navigationTitle(artist)
-        .navigationBarTitleDisplayMode(.large)
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .withMiniPlayerBar(showFullPlayer: $showFullPlayer)
         .sheet(item: $selectedForPlaylist) {
             AddToPlaylistSheet(track: $0).presentationDetents([.medium, .large])
@@ -570,59 +655,107 @@ struct MoodDetailView: View {
     @State private var selectedForPlaylist: Track?
 
     var body: some View {
-        ScrollView {
-            LazyVStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(mood.title)
-                        .font(.title.bold())
-                        .foregroundStyle(.white)
-                    Text(mood.subtitle)
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.84))
-                    if !tracks.isEmpty {
-                        Button {
-                            if let first = tracks.first {
-                                player.play(track: first, in: tracks)
-                                showFullPlayer = true
-                            }
-                        } label: {
-                            Label("立即播放", systemImage: "play.fill")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.black)
-                                .padding(.horizontal, 18)
-                                .padding(.vertical, 9)
-                                .background(.white, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.top, 6)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(18)
-                .background(
-                    LinearGradient(colors: mood.colors, startPoint: .topLeading, endPoint: .bottomTrailing),
-                    in: RoundedRectangle(cornerRadius: 22, style: .continuous)
-                )
+        let dividerColor = colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.08)
+        let coverURLs = tracks.compactMap(\.coverURL)
 
-                if loading {
-                    ProgressView("正在生成「\(mood.title)」精选…").padding(.top, 36)
-                } else {
-                    ForEach(tracks) { track in
-                        TrackRowView(
-                            track: track,
-                            isActive: player.currentTrack?.id == track.id,
-                            onTap: { player.play(track: track, in: tracks) },
-                            onAddToPlaylist: { selectedForPlaylist = $0 }
-                        )
+        ZStack(alignment: .bottom) {
+            PlaylistAmbientBackdrop(
+                coverURL: coverURLs.first,
+                fallbackURLs: Array(coverURLs.dropFirst().prefix(3)),
+                tintColors: mood.colors
+            )
+
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 0) {
+                    VStack(spacing: 12) {
+                        ZStack(alignment: .bottomLeading) {
+                            LinearGradient(colors: mood.colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+                            if let firstCover = coverURLs.first {
+                                ArtworkView(
+                                    url: firstCover,
+                                    cornerRadius: 14,
+                                    fallbackURLs: Array(coverURLs.dropFirst().prefix(3)),
+                                    decodePixelSize: 520,
+                                    fixedSize: CGSize(width: 216, height: 216)
+                                )
+                                .opacity(0.88)
+                            }
+                            LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom)
+                            HStack(spacing: 6) {
+                                Image(systemName: mood.icon)
+                                Text(mood.title)
+                            }
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(14)
+                        }
+                        .frame(width: 216, height: 216)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .shadow(color: .black.opacity(0.45), radius: 20, x: 0, y: 12)
+                        .padding(.top, 14)
+
+                        VStack(spacing: 5) {
+                            Text(mood.title)
+                                .font(.system(size: 24, weight: .bold))
+                            Text(tracks.isEmpty ? mood.subtitle : "\(mood.subtitle) · \(tracks.count) 首")
+                                .font(.system(size: 13))
+                                .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.55) : Color.secondary)
+                        }
+                        .padding(.top, 4)
+
+                        if !tracks.isEmpty {
+                            PlaylistActionButtons(
+                                onPlayAll: {
+                                    if let first = tracks.first {
+                                        player.play(track: first, in: tracks)
+                                        showFullPlayer = true
+                                    }
+                                },
+                                onShuffle: {
+                                    let shuffled = tracks.shuffled()
+                                    if let first = shuffled.first {
+                                        player.play(track: first, in: shuffled)
+                                        showFullPlayer = true
+                                    }
+                                }
+                            )
+                            .padding(.top, 6)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 18)
+
+                    if loading {
+                        ProgressView("正在生成「\(mood.title)」精选…").padding(.top, 36)
+                    } else if !tracks.isEmpty {
+                        Rectangle()
+                            .fill(dividerColor)
+                            .frame(height: 0.5)
+                            .padding(.horizontal, 18)
+
+                        LazyVStack(spacing: 0) {
+                            ForEach(tracks) { track in
+                                TrackRowView(
+                                    track: track,
+                                    isActive: player.currentTrack?.id == track.id,
+                                    showDivider: track.id != tracks.last?.id,
+                                    horizontalPadding: 18,
+                                    onTap: { player.play(track: track, in: tracks) },
+                                    onAddToPlaylist: { selectedForPlaylist = $0 }
+                                )
+                            }
+                        }
                     }
                 }
+                .padding(.bottom, 112)
             }
-            .padding(16)
+
+            BottomScrollFadeMask()
         }
-        .background(AppTheme.canvasBackground(for: colorScheme).ignoresSafeArea())
-        .navigationTitle(mood.title)
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .withMiniPlayerBar(showFullPlayer: $showFullPlayer)
         .sheet(item: $selectedForPlaylist) {
             AddToPlaylistSheet(track: $0).presentationDetents([.medium, .large])

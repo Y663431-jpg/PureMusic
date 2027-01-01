@@ -37,7 +37,7 @@ struct MainTabView: View {
                     HomeView(showFullPlayer: animatedShowFullPlayer)
                 }
 
-                Tab("音乐库", systemImage: "music.note.house.fill", value: 1) {
+                Tab("音乐库", systemImage: "rectangle.stack.fill", value: 1) {
                     PlaylistsView(showFullPlayer: animatedShowFullPlayer)
                 }
 
@@ -55,7 +55,7 @@ struct MainTabView: View {
 
                 PlaylistsView(showFullPlayer: animatedShowFullPlayer)
                     .tabItem {
-                        Label("音乐库", systemImage: "music.note.house.fill")
+                        Label("音乐库", systemImage: "rectangle.stack.fill")
                     }
                     .tag(1)
 

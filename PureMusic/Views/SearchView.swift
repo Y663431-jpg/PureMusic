@@ -284,18 +284,21 @@ struct HomeView: View {
                         .font(.subheadline).foregroundStyle(.secondary)
                         .padding(.horizontal, 18)
                 } else {
-                    ForEach(currentFeatured) { track in
-                        TrackRowView(
-                            track: track,
-                            isActive: player.currentTrack?.id == track.id,
-                            onTap: { player.play(track: track, in: currentFeatured) },
-                            onAddToPlaylist: { trackForPlaylist = $0 }
-                        )
-                        .padding(.horizontal, 18)
+                    LazyVStack(spacing: 0) {
+                        ForEach(currentFeatured) { track in
+                            TrackRowView(
+                                track: track,
+                                isActive: player.currentTrack?.id == track.id,
+                                showDivider: track.id != currentFeatured.last?.id,
+                                horizontalPadding: 18,
+                                onTap: { player.play(track: track, in: currentFeatured) },
+                                onAddToPlaylist: { trackForPlaylist = $0 }
+                            )
+                        }
                     }
                 }
             }
-            .padding(.bottom, 22)
+            .padding(.bottom, 108)
         }
     }
 
@@ -338,7 +341,8 @@ struct HomeView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 8)
+                .padding(.top, 8)
+                .padding(.bottom, 108)
             }
             .scrollDismissesKeyboard(.interactively)
         }
@@ -358,7 +362,7 @@ struct HomeView: View {
     }
 
     private var resultsSection: some View {
-        LazyVStack(spacing: 10) {
+        LazyVStack(spacing: 0) {
             HStack {
                 Text("共找到 \(results.count) 首 · \(searchChannel.title)")
                     .font(.caption)
@@ -371,10 +375,11 @@ struct HomeView: View {
                 } label: {
                     Label("播放全部", systemImage: "play.fill")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(AppTheme.appleMusicRed)
                 }
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 2)
+            .padding(.bottom, 8)
 
             ForEach(results) { track in
                 let suffix = [track.qualityLabel, track.album, track.duration > 0 ? track.formattedDuration : nil]
@@ -386,6 +391,8 @@ struct HomeView: View {
                     track: track,
                     isActive: player.currentTrack?.id == track.id,
                     subtitleSuffix: suffix,
+                    showDivider: track.id != results.last?.id,
+                    horizontalPadding: 0,
                     onTap: {
                         HapticManager.shared.impact(.light)
                         playResult(track)

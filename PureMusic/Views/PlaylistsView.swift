@@ -355,58 +355,78 @@ struct CollectionDetailView: View {
     @State private var trackForPlaylist: Track?
 
     var body: some View {
-        ZStack {
-            AppTheme.canvasBackground(for: colorScheme).ignoresSafeArea()
+        let dividerColor = colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.08)
+        let coverURLs = tracks.compactMap(\.coverURL)
 
-            ScrollView {
-                VStack(spacing: 16) {
-                    HStack(spacing: 14) {
-                        ArtworkView(url: tracks.first?.coverURL, cornerRadius: 16)
-                            .frame(width: 82, height: 82)
+        ZStack(alignment: .bottom) {
+            PlaylistAmbientBackdrop(
+                coverURL: coverURLs.first,
+                fallbackURLs: Array(coverURLs.dropFirst().prefix(3))
+            )
 
-                        VStack(alignment: .leading, spacing: 8) {
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 0) {
+                    VStack(spacing: 12) {
+                        ArtworkView(
+                            url: coverURLs.first,
+                            cornerRadius: 14,
+                            fallbackURLs: Array(coverURLs.dropFirst().prefix(3)),
+                            decodePixelSize: 520,
+                            fixedSize: CGSize(width: 216, height: 216)
+                        )
+                        .shadow(color: .black.opacity(0.45), radius: 20, x: 0, y: 12)
+                        .padding(.top, 14)
+
+                        VStack(spacing: 5) {
                             Text(title)
-                                .font(.title3.weight(.bold))
+                                .font(.system(size: 24, weight: .bold))
+                                .multilineTextAlignment(.center)
                                 .lineLimit(2)
                             Text("共 \(tracks.count) 首曲目")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-
-                            if !tracks.isEmpty {
-                                Button {
-                                    HapticManager.shared.impact(.medium)
-                                    player.playQueue(tracks)
-                                } label: {
-                                    Label("播放全部", systemImage: "play.fill")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 7)
-                                        .pureGlassCapsule(tint: .accentColor, interactive: true)
-                                }
-                                .buttonStyle(.plain)
-                            }
+                                .font(.system(size: 13, weight: .regular))
+                                .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.55) : Color.secondary)
                         }
+                        .padding(.top, 4)
 
-                        Spacer()
+                        if !tracks.isEmpty {
+                            PlaylistActionButtons(
+                                onPlayAll: {
+                                    player.playQueue(tracks)
+                                },
+                                onShuffle: {
+                                    let shuffled = tracks.shuffled()
+                                    if let first = shuffled.first {
+                                        player.play(track: first, in: shuffled)
+                                    }
+                                }
+                            )
+                            .padding(.top, 6)
+                        }
                     }
-                    .padding(14)
-                    .pureGlassCard(cornerRadius: 20)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 18)
 
                     if tracks.isEmpty {
                         ContentUnavailableView(
                             "暂无歌曲",
                             systemImage: icon,
-                            description: Text("去「搜索」页发现音乐并添加到这里吧")
+                            description: Text("去「主页」发现音乐并添加到这里吧")
                         )
                         .padding(.top, 40)
                     } else {
-                        LazyVStack(spacing: 10) {
+                        Rectangle()
+                            .fill(dividerColor)
+                            .frame(height: 0.5)
+                            .padding(.horizontal, 18)
+
+                        LazyVStack(spacing: 0) {
                             ForEach(tracks) { track in
-                                HStack(spacing: 8) {
+                                HStack(spacing: 0) {
                                     TrackRowView(
                                         track: track,
                                         isActive: player.currentTrack?.id == track.id,
+                                        showDivider: track.id != tracks.last?.id,
+                                        horizontalPadding: 18,
                                         onTap: {
                                             HapticManager.shared.impact(.light)
                                             player.play(track: track, in: tracks)
@@ -421,23 +441,27 @@ struct CollectionDetailView: View {
                                             onRemove(track)
                                         } label: {
                                             Image(systemName: "minus.circle.fill")
-                                                .font(.title3)
-                                                .foregroundStyle(.red.opacity(0.85))
+                                                .font(.system(size: 19))
+                                                .foregroundStyle(AppTheme.appleMusicRed.opacity(0.9))
+                                                .frame(width: 40, height: 44)
+                                                .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
+                                        .padding(.trailing, 8)
                                     }
                                 }
                             }
                         }
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 20)
+                .padding(.bottom, 112)
             }
+
+            BottomScrollFadeMask()
         }
-        .navigationTitle(title)
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .withMiniPlayerBar(showFullPlayer: $showFullPlayer)
         .sheet(item: $trackForPlaylist) { track in
             AddToPlaylistSheet(track: track)

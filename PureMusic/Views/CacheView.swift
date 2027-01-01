@@ -49,12 +49,14 @@ struct CacheView: View {
                             )
                             .padding(.top, 44)
                         } else {
-                            LazyVStack(spacing: 10) {
+                            LazyVStack(spacing: 0) {
                                 ForEach(cacheManager.cachedTracks) { track in
                                     TrackRowView(
                                         track: track,
                                         isActive: player.currentTrack?.id == track.id,
                                         subtitleSuffix: cacheManager.formattedFileSize(for: track),
+                                        showDivider: track.id != cacheManager.cachedTracks.last?.id,
+                                        horizontalPadding: 0,
                                         onTap: {
                                             HapticManager.shared.impact(.light)
                                             player.play(track: track, in: cacheManager.cachedTracks)
@@ -69,7 +71,7 @@ struct CacheView: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
-                    .padding(.bottom, 20)
+                    .padding(.bottom, 108)
                 }
             }
             .navigationTitle("离线缓存")

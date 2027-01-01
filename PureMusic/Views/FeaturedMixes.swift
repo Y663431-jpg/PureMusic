@@ -139,7 +139,10 @@ final class FeaturedStore: ObservableObject {
 private struct MixCover: View {
     let tracks: [Track]
     let daily: Bool
-    private var coverCandidates: [URL] {
+    var cornerRadius: CGFloat = 16
+    var decodePixelSize: CGFloat = 280
+
+    static func preferredCoverURLs(from tracks: [Track]) -> [URL] {
         var seen = Set<URL>()
         let urls = tracks.compactMap(\.coverURL).filter { seen.insert($0).inserted }
         let albums = urls.filter { !$0.path.contains("/starheads/") }
@@ -149,18 +152,18 @@ private struct MixCover: View {
     }
 
     var body: some View {
-        let urls = coverCandidates
+        let urls = Self.preferredCoverURLs(from: tracks)
         ArtworkView(
             url: urls.first,
-            cornerRadius: 16,
+            cornerRadius: cornerRadius,
             fallbackURLs: Array(urls.dropFirst()),
-            decodePixelSize: 280
+            decodePixelSize: decodePixelSize
         )
         .aspectRatio(1, contentMode: .fit)
         .overlay(alignment: .bottomLeading) {
             if daily {
                 LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                 HStack(alignment: .lastTextBaseline, spacing: 6) {
                     Text(Date.now, format: .dateTime.day(.twoDigits))
                         .font(.system(size: 36, weight: .regular, design: .serif))
@@ -236,6 +239,7 @@ struct MixDetail: View {
     let mix: FeaturedMix
     @Binding var showFullPlayer: Bool
     @ObservedObject private var engine = UserPreferenceEngine.shared
+    @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var library: LibraryStore
     @State private var selected: Track?
@@ -247,69 +251,130 @@ struct MixDetail: View {
         mix.info.title + " · " + store.day.formatted(.dateTime.year().month().day())
     }
 
+    private func subtitleText(count: Int) -> String {
+        let base = mix == .lossless ? "优先收录标有 FLAC 的歌曲" : mix.info.subtitle
+        return count > 0 ? "\(base) · \(count) 首" : base
+    }
+
     var body: some View {
         let songs = tracks
-        return ScrollView {
-            LazyVStack(spacing: 12) {
-                MixCover(tracks: songs, daily: mix == .daily)
-                    .frame(maxWidth: 220).shadow(radius: 12, y: 6)
-                Text(mix.info.title).font(.title.bold())
-                Text(mix == .lossless ? "优先收录标有 FLAC 的歌曲，实际音质以播放时为准" : mix.info.subtitle)
-                    .font(.subheadline).foregroundStyle(.secondary)
-                if store.loading.contains(mix) || store.results[mix] == nil {
-                    ProgressView().padding()
-                } else if songs.isEmpty {
-                    ContentUnavailableView("暂无可用歌曲", systemImage: "music.note.list")
-                    Button("重新加载") { store.load(mix, retry: true) }
-                } else {
-                    actions(songs)
-                    ForEach(songs) { track in
-                        TrackRowView(track: track, isActive: player.currentTrack?.id == track.id,
-                            onTap: { player.play(track: track, in: songs) },
-                            onAddToPlaylist: { selected = $0 })
+        let coverURLs = MixCover.preferredCoverURLs(from: songs)
+        let dividerColor = colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.08)
+
+        ZStack(alignment: .bottom) {
+            PlaylistAmbientBackdrop(
+                coverURL: coverURLs.first,
+                fallbackURLs: Array(coverURLs.dropFirst())
+            )
+
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 0) {
+                    // 顶部视觉聚焦区：居中大封面 + 标题副标题 + Apple Music 等宽圆角矩形按钮
+                    VStack(spacing: 12) {
+                        MixCover(tracks: songs, daily: mix == .daily, cornerRadius: 14, decodePixelSize: 520)
+                            .frame(width: 216, height: 216)
+                            .shadow(color: .black.opacity(0.45), radius: 20, x: 0, y: 12)
+                            .padding(.top, 14)
+
+                        VStack(spacing: 5) {
+                            Text(mix.info.title)
+                                .font(.system(size: 24, weight: .bold))
+                                .multilineTextAlignment(.center)
+                            Text(subtitleText(count: songs.count))
+                                .font(.system(size: 13, weight: .regular))
+                                .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.55) : Color.secondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        .padding(.top, 4)
+
+                        if !songs.isEmpty {
+                            PlaylistActionButtons(
+                                onPlayAll: { play(songs) },
+                                onShuffle: { play(songs.shuffled()) }
+                            )
+                            .padding(.top, 6)
+                        }
+
+                        if !store.cacheStatus.isEmpty {
+                            Text(store.cacheStatus)
+                                .font(.system(size: 12))
+                                .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.55) : Color.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 18)
+
+                    if store.loading.contains(mix) || store.results[mix] == nil {
+                        ProgressView()
+                            .padding(.top, 44)
+                    } else if songs.isEmpty {
+                        ContentUnavailableView("暂无可用歌曲", systemImage: "music.note.list")
+                            .padding(.top, 28)
+                        Button("重新加载") { store.load(mix, retry: true) }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.appleMusicRed)
+                            .padding(.top, 8)
+                    } else {
+                        Rectangle()
+                            .fill(dividerColor)
+                            .frame(height: 0.5)
+                            .padding(.horizontal, 18)
+
+                        LazyVStack(spacing: 0) {
+                            ForEach(songs) { track in
+                                TrackRowView(
+                                    track: track,
+                                    isActive: player.currentTrack?.id == track.id,
+                                    showDivider: track.id != songs.last?.id,
+                                    horizontalPadding: 18,
+                                    onTap: { player.play(track: track, in: songs) },
+                                    onAddToPlaylist: { selected = $0 }
+                                )
+                            }
+                        }
                     }
                 }
-            }.padding(18)
+                .padding(.bottom, 112)
+            }
+
+            BottomScrollFadeMask()
         }
-        .navigationTitle("为你精选")
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbar {
+            if !songs.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavBarCircleButton(
+                        systemImage: saved ? "checkmark" : "plus",
+                        isActive: saved,
+                        accessibilityLabel: saved ? "已存入音乐库" : "收藏歌单"
+                    ) {
+                        HapticManager.shared.notification(.success)
+                        library.saveMix(name: savedName, tracks: songs)
+                        saved = true
+                    }
+                    .disabled(saved)
+                }
+
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavBarCircleButton(
+                        systemImage: "arrow.down",
+                        isLoading: store.caching,
+                        accessibilityLabel: "缓存歌单"
+                    ) {
+                        confirmCache = true
+                    }
+                    .disabled(store.caching)
+                }
+            }
+        }
         .withMiniPlayerBar(showFullPlayer: $showFullPlayer)
         .sheet(item: $selected) { AddToPlaylistSheet(track: $0).presentationDetents([.medium, .large]) }
         .task(id: store.day) { saved = false; store.load(mix) }
         .confirmationDialog("缓存本歌单中尚未下载的歌曲？可能消耗较多流量和存储空间。", isPresented: $confirmCache, titleVisibility: .visible) {
             Button("开始缓存") { store.cache(songs) }
-        }
-    }
-
-    private func actions(_ songs: [Track]) -> some View {
-        VStack(spacing: 10) {
-            HStack {
-                Button { play(songs) } label: {
-                    Label("播放全部", systemImage: "play.fill").frame(maxWidth: .infinity, minHeight: 46)
-                        .pureGlassCapsule(tint: .pink)
-                }
-                Button { play(songs.shuffled()) } label: {
-                    Label("随机播放", systemImage: "shuffle").frame(maxWidth: .infinity, minHeight: 46)
-                        .pureGlassCapsule()
-                }
-            }.buttonStyle(.plain)
-            HStack {
-                Text("\(songs.count) 首").foregroundStyle(.secondary)
-                Spacer()
-                Button {
-                    library.saveMix(name: savedName, tracks: songs)
-                    saved = true
-                } label: {
-                    Label(saved ? "已存入音乐库" : "收藏歌单", systemImage: saved ? "checkmark" : "plus.circle")
-                }.disabled(saved)
-                Button { confirmCache = true } label: {
-                    Label("缓存", systemImage: "arrow.down.circle")
-                }.disabled(store.caching)
-            }.font(.subheadline).frame(minHeight: 44)
-            if !store.cacheStatus.isEmpty {
-                Text(store.cacheStatus).font(.caption).foregroundStyle(.secondary)
-            }
         }
     }
 
