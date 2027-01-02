@@ -99,7 +99,7 @@ struct HomeView: View {
 
     private var searchBar: some View {
         let fillColor = colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.06)
-        let hintColor = colorScheme == .dark ? Color.white.opacity(0.55) : Color.secondary
+        let hintColor = colorScheme == .dark ? Color.white.opacity(0.72) : Color.secondary
 
         return HStack(spacing: 10) {
             HStack(spacing: 8) {
@@ -136,7 +136,7 @@ struct HomeView: View {
                 }
             }
             .padding(.horizontal, 14)
-            .frame(height: 41)
+            .frame(height: 44)
             .background(fillColor, in: Capsule())
             .contentShape(Capsule())
             .onTapGesture {
@@ -153,6 +153,10 @@ struct HomeView: View {
                     .frame(height: 41)
                     .buttonStyle(.plain)
                     .fixedSize()
+            } else {
+                RoutePicker(followsTheme: true)
+                    .frame(width: 46, height: 46)
+                    .background(fillColor, in: Circle())
             }
         }
         .padding(.top, searching ? 8 : 4)
@@ -225,6 +229,64 @@ struct HomeView: View {
         .background(chipFill, in: Capsule())
     }
 
+    private var recentShelf: some View {
+        let recent = Array(library.recentTracks.prefix(18))
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("最近播放").font(.title2.bold()).padding(.horizontal, 18)
+                .accessibilityAddTraits(.isHeader)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 16) {
+                    ForEach(0..<((recent.count + 2) / 3), id: \.self) { page in
+                        VStack(spacing: 0) {
+                            ForEach(Array(recent.dropFirst(page * 3).prefix(3))) { track in
+                                recentRow(track)
+                            }
+                        }
+                        .containerRelativeFrame(.horizontal) { width, _ in
+                            min(420, max(1, width - 24))
+                        }
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .contentMargins(.horizontal, 18, for: .scrollContent)
+            .scrollTargetBehavior(.viewAligned)
+        }
+    }
+
+    private func recentRow(_ track: Track) -> some View {
+        let active = player.currentTrack?.id == track.id
+        return Button {
+            HapticManager.shared.impact(.light)
+            if active { showFullPlayer = true }
+            else { player.play(track: track, in: library.recentTracks) }
+        } label: {
+            HStack(spacing: 13) {
+                ArtworkView(url: track.coverURL, cornerRadius: 10, decodePixelSize: 180)
+                    .frame(width: 54, height: 54)
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(track.title).font(.body.weight(.medium))
+                            .foregroundStyle(active ? AppTheme.appleMusicRed : Color.primary)
+                        Text(track.artist).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1)
+                    Spacer(minLength: 0)
+                    if active {
+                        Image(systemName: "waveform").foregroundStyle(AppTheme.appleMusicRed)
+                            .accessibilityLabel("当前歌曲")
+                    } else if track.duration > 0 {
+                        Text(track.formattedDuration).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(minHeight: 72)
+                .overlay(alignment: .bottom) { Divider() }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     private var homeContent: some View {
         let currentFeatured = featured
         return ScrollView(showsIndicators: false) {
@@ -241,29 +303,7 @@ struct HomeView: View {
                 MixShelf(store: mixes, showFullPlayer: $showFullPlayer)
 
                 if !library.recentTracks.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("最近播放").font(.title2.bold()).padding(.horizontal, 18)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            LazyHStack(alignment: .top, spacing: 12) {
-                                ForEach(library.recentTracks.prefix(20)) { track in
-                                    Button {
-                                        HapticManager.shared.impact(.light)
-                                        player.play(track: track, in: library.recentTracks)
-                                    } label: {
-                                        VStack(alignment: .leading, spacing: 6) {
-                                            ArtworkView(url: track.coverURL, cornerRadius: 14, decodePixelSize: 240)
-                                                .frame(width: 138, height: 138)
-                                            Text(track.title).font(.subheadline.weight(.medium)).lineLimit(1)
-                                            Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                        }
-                                        .frame(width: 138, alignment: .leading)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.horizontal, 18)
-                        }
-                    }
+                    recentShelf
                 }
 
                 quickAccessChips

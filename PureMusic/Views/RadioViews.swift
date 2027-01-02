@@ -15,8 +15,9 @@ struct RadioCard: View {
     }
 
     var body: some View {
-        let cardShape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-
+        let cardShape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        let cover = player.currentTrack ?? library.favorites.first ?? library.recentTracks.first ?? preview
+        let playing = player.roaming && player.isPlaying
         Button {
             HapticManager.shared.impact(.light)
             if player.roaming && player.isPlaying {
@@ -26,77 +27,64 @@ struct RadioCard: View {
                 if player.roaming { showFullPlayer = true }
             }
         } label: {
-            HStack(spacing: 12) {
-                let cover = player.currentTrack ?? library.favorites.first ?? library.recentTracks.first ?? preview
-                ZStack {
-                    ArtworkView(url: preview?.coverURL ?? cover?.coverURL, cornerRadius: 11)
-                        .frame(width: 61, height: 61)
-                        .rotationEffect(.degrees(-10))
-                        .offset(x: -8, y: -4)
-                    ArtworkView(url: cover?.coverURL, cornerRadius: 12)
-                        .id(cover?.coverURL)
-                        .frame(width: 64, height: 64)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
-                        )
-                        .shadow(color: .black.opacity(0.32), radius: 8, y: 4)
-                        .offset(x: 5, y: 4)
-                }
-                .frame(width: 78, height: 78)
-                .animation(.easeInOut(duration: 0.4), value: cover?.id)
-
-                VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .bottom, spacing: 14) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.94))
+                        .accessibilityHidden(true)
+                        .padding(.bottom, 14)
                     Text("私人漫游")
-                        .font(.title3.bold())
-                        .foregroundStyle(.white)
-                        .minimumScaleFactor(0.82)
+                        .font(.title.bold())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                     Text(subtitle)
-                        .font(.subheadline)
-                        .foregroundStyle(Color.white.opacity(0.84))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
                 }
-                .lineLimit(2)
-
                 Spacer(minLength: 0)
-
                 Group {
                     if player.preparingRadio {
-                        ProgressView()
-                            .tint(.black)
+                        ProgressView().tint(.black)
                     } else {
-                        Image(systemName: player.roaming && player.isPlaying ? "pause.fill" : "play.fill")
+                        Image(systemName: playing ? "pause.fill" : "play.fill")
+                            .offset(x: playing ? 0 : 1)
                     }
                 }
-                .font(.system(size: 20, weight: .semibold))
-                .frame(width: 46, height: 46)
+                .font(.system(size: 21, weight: .semibold))
+                .frame(width: 52, height: 52)
                 .foregroundStyle(.black)
-                .background(.white.opacity(0.94), in: Circle())
+                .background(.white, in: Circle())
+                .shadow(color: .black.opacity(0.22), radius: 8, y: 3)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .background(
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.37, green: 0.11, blue: 0.20).opacity(0.92),
-                        Color(red: 0.21, green: 0.08, blue: 0.14).opacity(0.95),
-                        Color(red: 0.11, green: 0.07, blue: 0.10).opacity(0.98)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                in: cardShape
-            )
-            .overlay {
-                cardShape.strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.08), Color.clear],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.5
-                )
+            .foregroundStyle(.white)
+            .padding(20)
+            .frame(maxWidth: .infinity, minHeight: 158, alignment: .bottomLeading)
+            .background {
+                ZStack(alignment: .trailing) {
+                    LinearGradient(colors: [Color(red: 0.37, green: 0.08, blue: 0.24),
+                                             Color(red: 0.13, green: 0.10, blue: 0.23)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    if let url = cover?.coverURL {
+                        ArtworkView(url: url, cornerRadius: 0, decodePixelSize: 540)
+                            .mask(LinearGradient(colors: [.clear, .white, .white],
+                                                 startPoint: .leading, endPoint: .trailing))
+                            .frame(width: 236)
+                    }
+                    LinearGradient(colors: [.black.opacity(0.58), .black.opacity(0.06)],
+                                   startPoint: .leading, endPoint: .trailing)
+                    LinearGradient(colors: [.clear, .black.opacity(0.57)],
+                                   startPoint: .top, endPoint: .bottom)
+                }
             }
+            .clipShape(cardShape)
+            .overlay(cardShape.strokeBorder(.white.opacity(0.13), lineWidth: 0.7))
+            .contentShape(cardShape)
         }
+        .accessibilityLabel(playing ? "暂停私人漫游" : "播放私人漫游")
+        .accessibilityValue(subtitle)
         .buttonStyle(.plain)
         .disabled(player.preparingRadio)
         .onChange(of: player.roaming) { _, active in

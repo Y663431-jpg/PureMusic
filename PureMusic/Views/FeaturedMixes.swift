@@ -179,8 +179,8 @@ private struct MixCover: View {
             if daily {
                 LinearGradient(
                     stops: [
-                        .init(color: .clear, location: 0.42),
-                        .init(color: .black.opacity(0.58), location: 1.0)
+                        .init(color: .clear, location: 0.24),
+                        .init(color: .black.opacity(0.80), location: 1.0)
                     ],
                     startPoint: .topTrailing,
                     endPoint: .bottomLeading
@@ -193,7 +193,7 @@ private struct MixCover: View {
                         .tracking(1.2)
                         .foregroundStyle(.white.opacity(0.84))
                     Text(Self.dailyDayText)
-                        .font(.system(size: 26, weight: .bold, design: .rounded))
+                        .font(.system(size: 36, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.white)
                 }
@@ -235,11 +235,15 @@ struct MixShelf: View {
                 LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(FeaturedMix.allCases) { mix in
                         tile(mix)
-                            .frame(width: size.isAccessibilitySize ? 190 : 148)
+                            .containerRelativeFrame(.horizontal) { width, _ in
+                                size.isAccessibilitySize ? 210 : min(190, max(144, (width - 42) / 2.24))
+                            }
                     }
                 }
-                .padding(.horizontal, 18)
+                .scrollTargetLayout()
             }
+            .contentMargins(.horizontal, 18, for: .scrollContent)
+            .scrollTargetBehavior(.viewAligned)
         }
     }
 
@@ -260,10 +264,13 @@ struct MixShelf: View {
             MixDetail(store: store, mix: mix, showFullPlayer: $showFullPlayer)
         } label: {
             VStack(alignment: .leading, spacing: 5) {
-                MixCover(tracks: tracks, daily: mix == .daily)
+                MixCover(tracks: tracks, daily: mix == .daily, cornerRadius: 14, decodePixelSize: 480)
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                    .padding(.bottom, 3)
                 Text(mix.info.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                 Text(tracks.isEmpty ? mix.info.subtitle : "\(mix.info.subtitle) · \(tracks.count) 首")
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .font(.footnote).foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.70) : Color.secondary).lineLimit(1)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
         .buttonStyle(.plain)
@@ -306,23 +313,24 @@ struct MixDetail: View {
 
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 0) {
-                    // 顶部视觉聚焦区：居中大封面 + 标题副标题 + Apple Music 等宽圆角矩形按钮
-                    VStack(spacing: 12) {
-                        MixCover(tracks: songs, daily: mix == .daily, cornerRadius: 14, decodePixelSize: 520)
-                            .frame(width: 216, height: 216)
-                            .shadow(color: .black.opacity(0.45), radius: 20, x: 0, y: 12)
-                            .padding(.top, 24)
+                    VStack(spacing: 14) {
+                        MixCover(tracks: songs, daily: mix == .daily, cornerRadius: 18, decodePixelSize: 800)
+                            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .strokeBorder(.white.opacity(0.2), lineWidth: 0.75))
+                            .shadow(color: .black.opacity(0.32), radius: 18, y: 10)
+                            .containerRelativeFrame(.horizontal) { width, _ in min(284, width * 0.57) }
+                            .padding(.top, 12)
 
-                        VStack(spacing: 5) {
+                        VStack(spacing: 6) {
                             Text(mix.info.title)
-                                .font(.system(size: 24, weight: .bold))
-                                .multilineTextAlignment(.center)
+                                .font(.title.bold())
+                                .accessibilityAddTraits(.isHeader)
                             Text(subtitleText(count: songs.count))
-                                .font(.system(size: 13, weight: .regular))
-                                .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.55) : Color.secondary)
-                                .multilineTextAlignment(.center)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.78) : Color.secondary)
                         }
-                        .padding(.top, 4)
+                        .multilineTextAlignment(.center)
+                        .padding(.top, 3)
 
                         if !songs.isEmpty {
                             PlaylistActionButtons(
@@ -371,13 +379,15 @@ struct MixDetail: View {
                         }
                     }
                 }
-                .padding(.bottom, 118)
+                .padding(.bottom, 32)
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             PlaylistTopBar {
                 if !songs.isEmpty {
                     PlaylistTopCapsuleGroup {
+                        RoutePicker(followsTheme: true)
+                            .frame(width: 44, height: 44)
                         NavBarCircleButton(
                             systemImage: saved ? "checkmark" : "plus",
                             isActive: saved,

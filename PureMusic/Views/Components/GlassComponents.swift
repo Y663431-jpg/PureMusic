@@ -166,7 +166,7 @@ struct PlaylistAmbientBackdrop: View {
     var body: some View {
         let base = AppTheme.detailBackground(for: colorScheme)
         GeometryReader { geo in
-            let headerHeight: CGFloat = 480
+            let headerHeight: CGFloat = 550
             ZStack(alignment: .top) {
                 base
 
@@ -182,7 +182,7 @@ struct PlaylistAmbientBackdrop: View {
                         .scaleEffect(1.38)
                         .blur(radius: 62, opaque: false)
                         .saturation(1.35)
-                        .opacity(colorScheme == .dark ? 0.44 : 0.28)
+                        .opacity(colorScheme == .dark ? 0.64 : 0.34)
                     } else if let tintColors, !tintColors.isEmpty {
                         LinearGradient(
                             colors: tintColors,
@@ -196,7 +196,7 @@ struct PlaylistAmbientBackdrop: View {
                     LinearGradient(
                         stops: [
                             .init(color: base.opacity(0.14), location: 0.0),
-                            .init(color: base.opacity(0.54), location: 0.54),
+                            .init(color: base.opacity(0.48), location: 0.54),
                             .init(color: base, location: 1.0)
                         ],
                         startPoint: .top,
@@ -222,7 +222,7 @@ struct PlaylistActionButtons: View {
 
     var body: some View {
         let fillColor = colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.06)
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
 
         HStack(spacing: 12) {
             Button {
@@ -231,10 +231,10 @@ struct PlaylistActionButtons: View {
             } label: {
                 Label("播放全部", systemImage: "play.fill")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(AppTheme.appleMusicRed)
+                    .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 46)
-                    .background(fillColor, in: shape)
+                    .frame(height: 50)
+                    .background(Color(red: 0.82, green: 0.08, blue: 0.24), in: shape)
                     .contentShape(shape)
             }
             .buttonStyle(.plain)
@@ -245,9 +245,9 @@ struct PlaylistActionButtons: View {
             } label: {
                 Label("随机播放", systemImage: "shuffle")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(AppTheme.appleMusicRed)
+                    .foregroundStyle(Color.primary)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 46)
+                    .frame(height: 50)
                     .background(fillColor, in: shape)
                     .contentShape(shape)
             }
@@ -270,7 +270,7 @@ private struct InteractivePopEnabler: UIViewControllerRepresentable {
     }
 }
 
-/// 歌单详情页顶部精致浮层导航栏（左 36×36 返回圆钮 + 右可选 36pt 高度紧凑胶囊操作组，图标 16pt semibold）
+/// 歌单详情页顶部精致浮层导航栏（左 44×44 返回圆钮 + 右可选 44pt 高度紧凑胶囊操作组，图标 16pt semibold）
 struct PlaylistTopBar<Trailing: View>: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
@@ -292,7 +292,7 @@ struct PlaylistTopBar<Trailing: View>: View {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(Color.primary)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 44, height: 44)
                     .background {
                         ZStack {
                             Circle().fill(.ultraThinMaterial)
@@ -322,7 +322,7 @@ extension PlaylistTopBar where Trailing == EmptyView {
     }
 }
 
-/// 顶部右侧 36pt 高度精致胶囊操作组（如「+」收藏与「↓」缓存）
+/// 顶部右侧 44pt 高度精致胶囊操作组（如「+」收藏与「↓」缓存）
 struct PlaylistTopCapsuleGroup<Content: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     let content: Content
@@ -339,7 +339,7 @@ struct PlaylistTopCapsuleGroup<Content: View>: View {
             content
         }
         .padding(.horizontal, 5)
-        .frame(height: 36)
+        .frame(height: 44)
         .background {
             ZStack {
                 Capsule().fill(.ultraThinMaterial)
@@ -371,7 +371,7 @@ struct NavBarCircleButton: View {
                         .foregroundStyle(isActive ? AppTheme.appleMusicRed : Color.primary)
                 }
             }
-            .frame(width: 34, height: 34)
+            .frame(width: 44, height: 44)
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -437,9 +437,9 @@ struct TrackRowView: View {
     }
 
     var body: some View {
-        let coverSide: CGFloat = 48
+        let coverSide: CGFloat = 50
         let coverSpacing: CGFloat = 12
-        let subtitleColor = colorScheme == .dark ? Color.white.opacity(0.55) : Color.secondary
+        let subtitleColor = colorScheme == .dark ? Color.white.opacity(0.72) : Color.secondary
         let dividerColor = colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.08)
 
         VStack(spacing: 0) {
@@ -460,7 +460,7 @@ struct TrackRowView: View {
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(track.title)
-                        .font(.system(size: 16, weight: .medium))
+                        .font(.system(size: 17, weight: .medium))
                         .foregroundStyle(isActive ? AppTheme.appleMusicRed : Color.primary)
                         .lineLimit(1)
 
@@ -472,7 +472,7 @@ struct TrackRowView: View {
                         }
                         let detail = subtitleSuffix?.isEmpty == false ? subtitleSuffix : (track.duration > 0 ? track.formattedDuration : nil)
                         Text([track.artist, detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(.system(size: 13, weight: .regular))
+                            .font(.system(size: 14, weight: .regular))
                             .foregroundStyle(subtitleColor)
                             .lineLimit(1)
                     }
@@ -542,7 +542,7 @@ struct TrackRowView: View {
             }
             .padding(.leading, horizontalPadding)
             .padding(.trailing, max(0, horizontalPadding - 10))
-            .frame(minHeight: 64)
+            .frame(minHeight: 70)
             .contentShape(Rectangle())
             .onTapGesture {
                 onTap()

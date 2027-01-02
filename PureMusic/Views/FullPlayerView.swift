@@ -951,15 +951,18 @@ private struct SystemVolume: UIViewRepresentable {
     }
 }
 
-private struct RoutePicker: UIViewRepresentable {
+struct RoutePicker: UIViewRepresentable {
+    var followsTheme = false
+
     func makeCoordinator() -> Coordinator {
         Coordinator()
     }
 
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
-        picker.tintColor = .white.withAlphaComponent(0.85)
-        picker.activeTintColor = .systemBlue
+        picker.tintColor = followsTheme ? .label : .white.withAlphaComponent(0.9)
+        picker.accessibilityLabel = "隔空播放，选择 HomePod 或其他扬声器"
+        picker.activeTintColor = followsTheme ? .systemPink : .systemTeal
         picker.prioritizesVideoDevices = false
         picker.delegate = context.coordinator
         return picker

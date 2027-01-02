@@ -1,8 +1,14 @@
+import Intents
 import SwiftUI
 import UIKit
 
 @MainActor
 final class PureMusicAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, handlerFor intent: INIntent) -> Any? {
+        guard intent is INPlayMediaIntent else { return nil }
+        return VoicePlaybackHandler()
+    }
+
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
