@@ -34,7 +34,6 @@ struct HomeView: View {
     @State private var loadedID: Int?
     @ObservedObject private var engine = UserPreferenceEngine.shared
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var featured: [Track] {
@@ -222,35 +221,24 @@ struct HomeView: View {
         }
         .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .frame(minHeight: 44)
         .background(chipFill, in: Capsule())
     }
 
     private var homeContent: some View {
         let currentFeatured = featured
         return ScrollView(showsIndicators: false) {
-            LazyVStack(alignment: .leading, spacing: 20) {
-                if !typeSize.isAccessibilitySize {
-                    HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        Text(greetingText).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                        Spacer()
-                        Image(systemName: "waveform").foregroundStyle(.pink)
-                        Text("Sonir").font(.title3.bold())
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.top, 4)
+            LazyVStack(alignment: .leading, spacing: 26) {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(greetingText)
+                        .font(.largeTitle.bold())
+                        .accessibilityAddTraits(.isHeader)
+                    RadioCard(showFullPlayer: $showFullPlayer, preview: currentFeatured.first)
                 }
-
-                quickAccessChips
-
-                RadioCard(showFullPlayer: $showFullPlayer, preview: currentFeatured.first)
-                    .padding(.horizontal, 18)
+                .padding(.horizontal, 18)
+                .padding(.top, 4)
 
                 MixShelf(store: mixes, showFullPlayer: $showFullPlayer)
-
-                ChartsShelfView(store: discovery, showFullPlayer: $showFullPlayer)
-
-                ArtistsShelfView(store: discovery, artists: recommendedArtists, showFullPlayer: $showFullPlayer)
 
                 if !library.recentTracks.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
@@ -264,11 +252,11 @@ struct HomeView: View {
                                     } label: {
                                         VStack(alignment: .leading, spacing: 6) {
                                             ArtworkView(url: track.coverURL, cornerRadius: 14, decodePixelSize: 240)
-                                                .frame(width: 122, height: 122)
+                                                .frame(width: 138, height: 138)
                                             Text(track.title).font(.subheadline.weight(.medium)).lineLimit(1)
                                             Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                         }
-                                        .frame(width: 122, alignment: .leading)
+                                        .frame(width: 138, alignment: .leading)
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -277,6 +265,12 @@ struct HomeView: View {
                         }
                     }
                 }
+
+                quickAccessChips
+
+                ChartsShelfView(store: discovery, showFullPlayer: $showFullPlayer)
+
+                ArtistsShelfView(store: discovery, artists: recommendedArtists, showFullPlayer: $showFullPlayer)
 
                 MoodChannelsGridView(showFullPlayer: $showFullPlayer)
 

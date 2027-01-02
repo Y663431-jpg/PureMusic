@@ -47,13 +47,13 @@ struct RadioCard: View {
                 .animation(.easeInOut(duration: 0.4), value: cover?.id)
 
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("猜你喜欢 · 私人漫游")
-                        .font(.system(size: 17, weight: .semibold))
+                    Text("私人漫游")
+                        .font(.title3.bold())
                         .foregroundStyle(.white)
                         .minimumScaleFactor(0.82)
                     Text(subtitle)
-                        .font(.system(size: 12.5, weight: .regular))
-                        .foregroundStyle(Color.white.opacity(0.68))
+                        .font(.subheadline)
+                        .foregroundStyle(Color.white.opacity(0.84))
                 }
                 .lineLimit(2)
 

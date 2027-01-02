@@ -1,8 +1,8 @@
 import SwiftUI
 
 enum PlayerTransitionSpec {
-    /// 展开与松手收起全屏播放页统一使用的高阻尼无过冲弹簧
-    static let transitionSpring: Animation = .spring(response: 0.38, dampingFraction: 0.88)
+    /// 展开播放器，避免越过屏幕顶部。
+    static let transitionSpring: Animation = .smooth(duration: 0.38)
     /// 下拉未达阈值松手回弹全屏的高阻尼弹簧
     static let reboundSpring: Animation = .spring(response: 0.35, dampingFraction: 0.86)
 }
@@ -29,7 +29,7 @@ struct MiniPlayerBar: View {
                     } label: {
                         HStack(spacing: 10) {
                             ArtworkView(url: track.coverURL, cornerRadius: 10, decodePixelSize: 160)
-                                .frame(width: 42, height: 42)
+                                .frame(width: 44, height: 44)
 
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(track.title)
@@ -43,19 +43,10 @@ struct MiniPlayerBar: View {
                                             .font(.caption2)
                                             .foregroundStyle(.green)
                                     }
-                                    Text(player.isLoading ? "正在缓冲音频流..." : track.artist)
-                                        .font(.caption)
+                                    Text(player.isLoading ? "正在缓冲…" : track.artist)
+                                        .font(.system(size: 13))
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
-                                    if !player.isLoading && player.currentShortQualityLabel != "音质" {
-                                        Text(player.currentShortQualityLabel)
-                                            .font(.caption2.weight(.medium))
-                                            .lineLimit(1)
-                                            .padding(.horizontal, 4)
-                                            .padding(.vertical, 1)
-                                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(.secondary, lineWidth: 0.7))
-                                            .layoutPriority(1)
-                                    }
                                 }
                             }
 
@@ -76,11 +67,11 @@ struct MiniPlayerBar: View {
                                         .scaleEffect(0.8)
                                 } else {
                                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                                        .font(.system(size: 18, weight: .semibold))
+                                        .font(.system(size: 20, weight: .semibold))
                                         .contentTransition(.symbolEffect(.replace))
                                 }
                             }
-                            .frame(width: 40, height: 40)
+                            .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -90,8 +81,8 @@ struct MiniPlayerBar: View {
                             player.nextTrack(userInitiated: true)
                         } label: {
                             Image(systemName: "forward.fill")
-                                .font(.system(size: 16, weight: .semibold))
-                                .frame(width: 40, height: 40)
+                                .font(.system(size: 18, weight: .semibold))
+                                .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -117,7 +108,7 @@ struct MiniPlayerBar: View {
                 }
             }
             .overlay(Capsule().strokeBorder(borderColor, lineWidth: 0.6))
-            .shadow(color: .black.opacity(colorScheme == .dark ? 0.42 : 0.14), radius: 14, y: 6)
+            .shadow(color: .black.opacity(colorScheme == .dark ? 0.28 : 0.10), radius: 9, y: 4)
             .padding(.horizontal, 14)
         }
     }
