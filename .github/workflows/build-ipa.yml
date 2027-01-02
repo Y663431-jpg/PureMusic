@@ -3,10 +3,19 @@ name: Build Unsigned IPA
 on:
   push:
     branches:
-      - test/sonir-homepod-22
+      - main
+      - master
+    paths-ignore:
+      - ".github/workflows/publish-ipa-release.yml"
+  workflow_dispatch:
+    inputs:
+      alternate_runner:
+        description: Use macos-15-intel when macos-26-intel is busy
+        type: boolean
+        default: false
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-ipa:
@@ -42,7 +51,7 @@ jobs:
       - name: Install XcodeGen
         run: |
           if ! command -v xcodegen >/dev/null 2>&1; then
-            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
+            brew install xcodegen
           fi
           xcodegen --version
 
@@ -77,41 +86,27 @@ jobs:
           zip -r -y PureMusic-unsigned.ipa Payload
           ls -lh PureMusic-unsigned.ipa
 
-      - name: Encrypt test build for private delivery
-        run: |
-          cat > "$RUNNER_TEMP/test-cert.pem" <<'CERT'
-          -----BEGIN CERTIFICATE-----
-          MIIEETCCAnmgAwIBAgIUYETlDN6qlBmd+vmcif35qdfN3/EwDQYJKoZIhvcNAQEL
-          BQAwGDEWMBQGA1UEAwwNU29uaXItVGVzdC0yMjAeFw0yNzAxMDIxMzEzMTRaFw0y
-          NzAxMDQxMzEzMTRaMBgxFjAUBgNVBAMMDVNvbmlyLVRlc3QtMjIwggGiMA0GCSqG
-          SIb3DQEBAQUAA4IBjwAwggGKAoIBgQCa0yqRRM9Ao3wK/f9fh5LNQaI4+dt+B+b2
-          q0LzvrUiieyeq2XIwACJsVhx1rz5hUFsl/zQQNaL4kWHT0nY+wZy8ZsgMF7QbpHT
-          IrTJwEOEJeleo7p/OuDiejhZURZ1GMVtq+tS2t5fk6vXgecjwUxLMTbTCMSZndFG
-          rAlhkKZgPqRQO4rbVvQcAbDz45bjkQYPlKYl8RTdcNMIU/YEMR5Wl2Xhoyoi4UOv
-          9MzJezA9dvWP81ghVfgLmma6BIZuPKerGweRrQKAhwfMPEFPvbg5GSn4IiVFm/UQ
-          YbJzRbkqryMtkO4lQtarPsNJA+/DN7u/fJsQhYL1z7i0zfx36MyKQcDqT/ZdQqmL
-          +BfU64NLXeHxmhQw3Lx8ny4A+gkooye7LJj0izqHXp+mCcV1Wuq0V3WwiG9A/Bdc
-          m4WmErDfP5ONU6yCwDo8ew3oPAFES35N5natGCI+CCWhqyMr2Lj2qIDuLloS2eH7
-          qJFU/oFVEsze49KkL5oE2c7X2AzvLwUCAwEAAaNTMFEwHQYDVR0OBBYEFLM2NkMl
-          v3TnTvxbcoFPGFzb8hprMB8GA1UdIwQYMBaAFLM2NkMlv3TnTvxbcoFPGFzb8hpr
-          MA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGBAFK7EeQ5u+dqOmyo
-          FNUCR6hPV+xfO+XCamtNKeJUQes6zdhgQzij8EGJzKM6RjzSqBNqeIqD2UAm2Qj3
-          N6+44TJkfvv5Z3Q1xOm3vDLdX6vK4jhcIuEhB9S1qL+vyPAil14bCvFIpNtgUi2O
-          SYbNT/F94RpCJ7TDvvviSASlpWjhnmhi2S/dKk2YhxwJC+VOsZ1bON+3mc+NBEqt
-          8d/YtxP1jPBkuc7vrf2IgXwkHlqpseOHdLanBK4OVihpPZZLjj7QbS7Wd1QYfw9S
-          ofqCeaxf+RJqR/8BEo3VsertVGNsot9qC2Z/UqrU1Hm8ru+Eu4y/1Y7cLKWdCJw/
-          waOGKN1CqytbETEa0ekIMqgtpiBfNuc1Q9CBl9scRMGfkm0XScJzAXE+y6MWCiDs
-          zs+g3CB45N686homn2TIbn75fDuRlewx3hJ7kF1ieS1v2w8gxrCHc23XZkNUVnmQ
-          gDxXfFLvB4YYcd0BI2xdhA4XvwMaPrrVuy4gbBNOgUnjoaJNug==
-          -----END CERTIFICATE-----
-          CERT
-          shasum -a 256 PureMusic-unsigned.ipa
-          openssl smime -encrypt -binary -aes256 -in PureMusic-unsigned.ipa -outform DER -out test.p7m "$RUNNER_TEMP/test-cert.pem"
-
-      - name: Save encrypted build only
+      - name: Upload Unsigned IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: sonir-encrypted-test
-          path: test.p7m
-          if-no-files-found: error
-          retention-days: 1
+          name: PureMusic-unsigned-ipa
+          path: PureMusic-unsigned.ipa
+          retention-days: 30
+
+      - name: Publish Direct IPA to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep 'MARKETING_VERSION:' project.yml | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+          TAG="v${VERSION:-latest}"
+          IPA="PureMusic-${TAG}-unsigned.ipa"
+          cp PureMusic-unsigned.ipa "$IPA"
+          if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA" --clobber -R "${{ github.repository }}"
+          else
+            gh release create "$TAG" "$IPA" \
+              -R "${{ github.repository }}" \
+              --title "Sonir (PureMusic) iOS ${TAG}" \
+              --notes "直接下载原生 .ipa 文件（无需解压 zip）。"
+          fi
+
